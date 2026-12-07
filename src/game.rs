@@ -186,6 +186,17 @@ impl GameState {
     pub fn apply(&mut self, action: Action) -> Result<(), GameError> {
         self.validate_state()?;
 
+        // Under early surrender the dealer checks for blackjack only once the player
+        // has passed on surrendering. Any other valid first choice comes after that
+        // check, and a dealer blackjack ends the round before it is played.
+        if matches!(self.phase, GamePhase::PlayerTurn { .. })
+            && action != Action::Surrender
+            && self.available_actions().contains(&action)
+            && self.check_deferred_peek()
+        {
+            return Ok(());
+        }
+
         match (&self.phase, &action) {
             (GamePhase::Betting, Action::Deal) => self.deal(),
             (GamePhase::Insurance, Action::Insurance(accept)) => self.handle_insurance(*accept),
@@ -343,17 +354,43 @@ impl GameState {
         // Check for dealer ace (insurance opportunity)
         if self.config.allow_insurance && self.dealer_upcard().rank == Rank::Ace {
             self.phase = GamePhase::Insurance;
-        } else {
+            return Ok(());
+        }
+        self.peek_unless_early_surrender()
+    }
+
+    /// Early surrender is offered before the dealer checks for blackjack.
+    fn early_surrender(&self) -> bool {
+        self.config.allow_surrender && self.config.surrender_type == SurrenderType::Early
+    }
+
+    /// Checks the hole card now, or under early surrender leaves the check until
+    /// the player's first decision, then starts the player's turn.
+    fn peek_unless_early_surrender(&mut self) -> Result<(), GameError> {
+        if !self.early_surrender() {
             self.peek_for_blackjack();
             if self.dealer_has_blackjack == Some(true) {
                 self.phase = GamePhase::Finished;
                 self.calculate_outcomes();
                 return Ok(());
             }
-            self.check_initial_blackjacks()?;
         }
+        self.check_initial_blackjacks()
+    }
 
-        Ok(())
+    /// Makes the hole-card check that early surrender put off. Returns true when the
+    /// dealer has blackjack and the round is over.
+    fn check_deferred_peek(&mut self) -> bool {
+        if !self.early_surrender() || self.dealer_has_blackjack.is_some() {
+            return false;
+        }
+        self.peek_for_blackjack();
+        if self.dealer_has_blackjack == Some(true) {
+            self.phase = GamePhase::Finished;
+            self.calculate_outcomes();
+            return true;
+        }
+        false
     }
 
     /// Returns the dealer's visible card.
@@ -369,15 +406,7 @@ impl GameState {
     /// Handles insurance decision.
     fn handle_insurance(&mut self, accept: bool) -> Result<(), GameError> {
         self.insurance_bet = accept;
-
-        self.peek_for_blackjack();
-        if self.dealer_has_blackjack == Some(true) {
-            self.phase = GamePhase::Finished;
-            self.calculate_outcomes();
-            return Ok(());
-        }
-
-        self.check_initial_blackjacks()
+        self.peek_unless_early_surrender()
     }
 
     fn peek_for_blackjack(&mut self) {
@@ -580,7 +609,14 @@ impl GameState {
 
         for (i, hand) in self.player_hands.iter().enumerate() {
             let outcome = if hand.is_surrendered() {
-                Outcome::Surrender
+                // A late surrender counts only after the dealer's blackjack check. A
+                // dealer that did not peek finds its blackjack now, and that takes the
+                // whole bet. An early surrender came before any check.
+                if dealer_blackjack && self.config.surrender_type != SurrenderType::Early {
+                    Outcome::Lose
+                } else {
+                    Outcome::Surrender
+                }
             } else if hand.is_bust() {
                 Outcome::Bust
             } else if self.config.five_card_charlie && hand.len() >= 5 {
@@ -943,5 +979,106 @@ mod tests {
 
         game.apply(Action::Stand).unwrap();
         assert_eq!(game.phase, GamePhase::PlayerTurn { hand_index: 1 });
+    }
+
+    /// A seed whose first deal gives the dealer a blackjack, with an ace or a ten
+    /// showing, and the player two cards that are not a blackjack.
+    fn dealer_blackjack_seed(ace_showing: bool) -> u64 {
+        (0..100_000)
+            .find(|seed| {
+                let mut deck = Deck::with_seed(6, *seed);
+                let player_card_1 = deck.draw().unwrap();
+                let dealer_hole = deck.draw().unwrap();
+                let player_card_2 = deck.draw().unwrap();
+                let dealer_upcard = deck.draw().unwrap();
+
+                let mut player = Hand::new();
+                player.add_card(player_card_1);
+                player.add_card(player_card_2);
+                let mut dealer = Hand::new();
+                dealer.add_card(dealer_hole);
+                dealer.add_card(dealer_upcard);
+
+                (dealer_upcard.rank == Rank::Ace) == ace_showing
+                    && dealer.is_blackjack()
+                    && !player.is_blackjack()
+            })
+            .expect("a suitable deterministic shuffle")
+    }
+
+    fn surrender_rules(surrender_type: SurrenderType, dealer_peeks: bool) -> GameConfig {
+        GameConfig {
+            surrender_type,
+            dealer_peeks,
+            ..GameConfig::default()
+        }
+    }
+
+    #[test]
+    fn test_early_surrender_comes_before_the_dealer_checks_for_blackjack() {
+        let rules = surrender_rules(SurrenderType::Early, true);
+        let mut game = GameState::with_seed(rules, dealer_blackjack_seed(false));
+        game.apply(Action::Deal).unwrap();
+
+        assert_eq!(game.phase, GamePhase::PlayerTurn { hand_index: 0 });
+        assert!(game.available_actions().contains(&Action::Surrender));
+
+        game.apply(Action::Surrender).unwrap();
+
+        assert!(game.is_finished());
+        assert_eq!(game.outcomes[0].outcome, Outcome::Surrender);
+        assert_eq!(game.outcomes[0].payout, -0.5);
+    }
+
+    #[test]
+    fn test_early_surrender_declined_meets_the_dealer_blackjack() {
+        let rules = surrender_rules(SurrenderType::Early, true);
+        let mut game = GameState::with_seed(rules, dealer_blackjack_seed(false));
+        game.apply(Action::Deal).unwrap();
+
+        // Any other choice comes after the dealer's check, so the hit is never dealt.
+        game.apply(Action::Hit).unwrap();
+
+        assert!(game.is_finished());
+        assert_eq!(game.dealer_has_blackjack, Some(true));
+        assert_eq!(game.player_hands[0].len(), 2);
+        assert_eq!(game.outcomes[0].outcome, Outcome::Lose);
+        assert_eq!(game.outcomes[0].payout, -1.0);
+    }
+
+    #[test]
+    fn test_early_surrender_against_an_ace_follows_the_insurance_offer() {
+        let rules = surrender_rules(SurrenderType::Early, true);
+        let mut game = GameState::with_seed(rules, dealer_blackjack_seed(true));
+        game.apply(Action::Deal).unwrap();
+        assert_eq!(game.phase, GamePhase::Insurance);
+
+        game.apply(Action::Insurance(false)).unwrap();
+        assert_eq!(game.phase, GamePhase::PlayerTurn { hand_index: 0 });
+        game.apply(Action::Surrender).unwrap();
+
+        assert_eq!(game.outcomes[0].outcome, Outcome::Surrender);
+        assert_eq!(game.outcomes[0].payout, -0.5);
+    }
+
+    #[test]
+    fn test_late_surrender_without_a_peek_loses_to_a_dealer_blackjack() {
+        // With no hole-card check the dealer's blackjack is found at the end. A late
+        // surrender only counts after that check, so against a blackjack it loses
+        // the whole bet; an early one has already saved half.
+        let seed = dealer_blackjack_seed(false);
+        for (surrender_type, outcome, payout) in [
+            (SurrenderType::Late, Outcome::Lose, -1.0),
+            (SurrenderType::Early, Outcome::Surrender, -0.5),
+        ] {
+            let mut game = GameState::with_seed(surrender_rules(surrender_type, false), seed);
+            game.apply(Action::Deal).unwrap();
+            assert_eq!(game.phase, GamePhase::PlayerTurn { hand_index: 0 });
+
+            game.apply(Action::Surrender).unwrap();
+
+            assert_eq!(game.outcomes[0].outcome, outcome, "{surrender_type:?}");
+            assert_eq!(game.outcomes[0].payout, payout, "{surrender_type:?}");
+        }
     }
 }
