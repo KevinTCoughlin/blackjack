@@ -251,8 +251,8 @@ impl GameState {
 
         let hand = &self.player_hands[hand_index];
 
-        // Can only double on first two cards
-        if hand.len() != 2 {
+        // Can only double on first two cards, and never on 21
+        if hand.len() != 2 || hand.value() == 21 {
             return false;
         }
 
@@ -410,6 +410,15 @@ impl GameState {
 
     /// Player hits (takes another card).
     fn hit(&mut self, hand_index: usize) -> Result<(), GameError> {
+        // A hand on 21 can only stand. `available_actions` never offers a hit
+        // there, but the stateless CLI applies whatever action it is given.
+        if self.player_hands[hand_index].value() == 21 {
+            return Err(GameError::InvalidAction {
+                action: Action::Hit.to_string(),
+                phase: self.phase.to_string(),
+            });
+        }
+
         let card = self.draw_card()?;
         self.player_hands[hand_index].add_card(card);
 
@@ -904,5 +913,35 @@ mod tests {
         assert!(matches!(error, GameError::DeckExhausted));
         assert_eq!(game.player_hands.len(), 1);
         assert_eq!(game.player_hands[0].len(), 2);
+    }
+
+    #[test]
+    fn test_hand_on_21_rejects_hit_and_double() {
+        // A split ten that drew an ace: 21 on two cards, but not a blackjack, so
+        // the turn stays on it. `available_actions` offers only stand there; the
+        // stateless CLI applies whatever action it is given.
+        let mut game = setup_game();
+        let mut twenty_one = Hand::from_split(card(Rank::Ten, Suit::Spades));
+        twenty_one.add_card(card(Rank::Ace, Suit::Hearts));
+        let mut other = Hand::from_split(card(Rank::Ten, Suit::Clubs));
+        other.add_card(card(Rank::Six, Suit::Diamonds));
+        game.player_hands = vec![twenty_one, other];
+        game.dealer_hand.add_card(card(Rank::Ten, Suit::Hearts));
+        game.dealer_hand.add_card(card(Rank::Seven, Suit::Clubs));
+        game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+        assert!(!game.available_actions().contains(&Action::Hit));
+        assert!(!game.available_actions().contains(&Action::Double));
+
+        let hit = game.apply(Action::Hit).unwrap_err();
+        let double = game.apply(Action::Double).unwrap_err();
+
+        assert!(matches!(hit, GameError::InvalidAction { .. }));
+        assert!(matches!(double, GameError::CannotDouble(_)));
+        assert_eq!(game.player_hands[0].len(), 2);
+        assert!(!game.player_hands[0].is_doubled());
+        assert_eq!(game.phase, GamePhase::PlayerTurn { hand_index: 0 });
+
+        game.apply(Action::Stand).unwrap();
+        assert_eq!(game.phase, GamePhase::PlayerTurn { hand_index: 1 });
     }
 }
