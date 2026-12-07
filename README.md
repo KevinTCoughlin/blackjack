@@ -149,7 +149,7 @@ bj play --config=vegas.toml
 | `allow_resplit_aces` | false | Allow resplitting aces |
 | `allow_hit_split_aces` | false | Allow hitting split aces |
 | `allow_surrender` | true | Allow surrender |
-| `surrender_type` | "late" | "none", "late", or "early" |
+| `surrender_type` | "late" | "none", "late" (after the dealer checks for blackjack; without a peek, a dealer blackjack takes the whole bet), or "early" (before the check, so it saves half even against a blackjack) |
 | `allow_insurance` | true | Allow insurance bet |
 | `blackjack_pays` | 1.5 | Blackjack payout (3:2 = 1.5, 6:5 = 1.2) |
 | `insurance_pays` | 2.0 | Insurance payout |
