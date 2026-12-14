@@ -39,6 +39,9 @@ pub mod hand;
 pub mod output;
 pub mod strategy;
 
+#[cfg(test)]
+mod game_proptest;
+
 // Re-export commonly used types
 pub use card::{Card, Rank, Suit};
 pub use config::{ConfigError, DoubleRule, GameConfig, SurrenderType};

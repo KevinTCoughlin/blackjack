@@ -1,0 +1,36 @@
+# Dependency policy checked by `cargo deny` in CI.
+# https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = true
+
+[advisories]
+# No advisory or yanked-crate ignores. Add one only with a reason:
+# { id = "RUSTSEC-0000-0000", reason = "why this still builds" }
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "MIT",
+    # Direct dependency `colored` 3.1.1 is MPL-2.0.
+    "MPL-2.0",
+    "Unicode-3.0",
+]
+
+[bans]
+# syn 2 (clap_derive) and syn 3 (serde_derive, thiserror-impl) are both
+# required by current upstream crates. Warn, rather than fail, on that
+# duplicate. Unifying it is outside this package.
+multiple-versions = "warn"
+# A "*" requirement is rejected. Direct dependencies use explicit bounds.
+wildcards = "deny"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

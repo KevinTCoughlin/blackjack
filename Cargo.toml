@@ -2,6 +2,7 @@
 name = "blackjack"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.85"
 authors = ["Kevin Coughlin"]
 description = "A Unix-philosophy blackjack game with stateless CLI"
 license = "MIT"
@@ -29,3 +30,19 @@ colored = "3.1"
 
 [dev-dependencies]
 pretty_assertions = "1.4"
+# 1.11 is the newest proptest that builds on this package's rust-version.
+proptest = "=1.11.0"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+panic = "warn"

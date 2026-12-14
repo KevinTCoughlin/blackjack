@@ -1,0 +1,5 @@
+# Unit and integration tests assert on purpose. These three lints still warn
+# in every non-test function; do not silence them with a module-wide allow.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
