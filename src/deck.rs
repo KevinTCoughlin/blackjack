@@ -111,6 +111,12 @@ impl Deck {
         self.cards.len().saturating_sub(self.dealt)
     }
 
+    /// Cards dealt from the front of the shoe, in order.
+    #[cfg(test)]
+    pub(crate) fn dealt_cards(&self) -> &[Card] {
+        &self.cards[..self.dealt]
+    }
+
     /// Returns the total number of cards in the deck.
     pub fn total(&self) -> usize {
         self.cards.len()
