@@ -11,6 +11,10 @@ updates:
     groups:
       cargo-dependencies:
         patterns: ["*"]
+    ignore:
+      # proptest 1.12 needs rustc 1.88; Cargo.toml's rust-version is 1.85.
+      - dependency-name: proptest
+        versions: [">=1.12"]
     cooldown:
       default-days: 7
 
