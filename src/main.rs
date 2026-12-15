@@ -250,7 +250,11 @@ fn cmd_play(config_path: Option<&str>, seed: Option<u64>) -> Result<(), String> 
             io::stdout().flush().ok();
 
             let mut input = String::new();
-            io::stdin().read_line(&mut input).ok();
+            // End of input (Ctrl-D, or a closed pipe) quits rather than dealing
+            // again forever.
+            if !matches!(io::stdin().read_line(&mut input), Ok(read) if read > 0) {
+                break;
+            }
 
             let response = input.trim().to_lowercase();
             // Default to yes - only quit on explicit 'n'
@@ -276,7 +280,7 @@ fn cmd_play(config_path: Option<&str>, seed: Option<u64>) -> Result<(), String> 
         io::stdout().flush().ok();
 
         let mut input = String::new();
-        if io::stdin().read_line(&mut input).is_err() {
+        if !matches!(io::stdin().read_line(&mut input), Ok(read) if read > 0) {
             break;
         }
 

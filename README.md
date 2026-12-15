@@ -192,6 +192,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Testing
+
+```bash
+cargo test                          # unit, property and CLI tests
+PROPTEST_CASES=100000 cargo test --release --lib rules_proptest
+```
+
+`fuzz/` has two [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets
+(nightly): `state_json` feeds saved game state to the stateless commands, and
+`config_toml` loads rules files and plays a round with them.
+
+```bash
+cd fuzz && cargo +nightly fuzz run -O state_json -- -max_total_time=300
+```
+
 ## WezTerm Plugin
 
 For a rich terminal UI experience, check out [wezterm-blackjack](https://github.com/KevinTCoughlin/wezterm-blackjack).
