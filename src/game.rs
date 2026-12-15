@@ -154,7 +154,7 @@ pub struct HandOutcome {
 impl GameState {
     /// Creates a new game with the given configuration.
     pub fn new(config: GameConfig) -> Self {
-        let deck = Deck::new(config.num_decks);
+        let deck = Deck::new(config.num_decks).with_reshuffle_threshold(config.reshuffle_threshold);
         GameState {
             phase: GamePhase::Betting,
             player_hands: Vec::new(),
@@ -169,7 +169,8 @@ impl GameState {
 
     /// Creates a new game with a seeded deck for reproducible results.
     pub fn with_seed(config: GameConfig, seed: u64) -> Self {
-        let deck = Deck::with_seed(config.num_decks, seed);
+        let deck = Deck::with_seed(config.num_decks, seed)
+            .with_reshuffle_threshold(config.reshuffle_threshold);
         GameState {
             phase: GamePhase::Betting,
             player_hands: Vec::new(),
@@ -242,8 +243,8 @@ impl GameState {
                     actions.push(Action::Surrender);
                 }
 
-                // Remove hit if hand has 21
-                if hand.value() == 21 {
+                // Remove hit if hand has 21, or if it is a split ace that takes no hits
+                if hand.value() == 21 || self.is_split_ace_without_hits(*hand_index) {
                     actions.retain(|a| !matches!(a, Action::Hit | Action::Double));
                 }
 
@@ -254,9 +255,18 @@ impl GameState {
         }
     }
 
+    /// A hand split from aces that the rules do not let the player hit. It stays
+    /// open only while it can be resplit.
+    fn is_split_ace_without_hits(&self, hand_index: usize) -> bool {
+        let hand = &self.player_hands[hand_index];
+        !self.config.allow_hit_split_aces
+            && hand.is_split()
+            && hand.cards().first().map(|card| card.rank) == Some(Rank::Ace)
+    }
+
     /// Checks if the player can double on the given hand.
     fn can_double(&self, hand_index: usize) -> bool {
-        if !self.config.allow_double {
+        if !self.config.allow_double || self.is_split_ace_without_hits(hand_index) {
             return false;
         }
 
@@ -441,7 +451,8 @@ impl GameState {
     fn hit(&mut self, hand_index: usize) -> Result<(), GameError> {
         // A hand on 21 can only stand. `available_actions` never offers a hit
         // there, but the stateless CLI applies whatever action it is given.
-        if self.player_hands[hand_index].value() == 21 {
+        if self.player_hands[hand_index].value() == 21 || self.is_split_ace_without_hits(hand_index)
+        {
             return Err(GameError::InvalidAction {
                 action: Action::Hit.to_string(),
                 phase: self.phase.to_string(),
@@ -521,11 +532,20 @@ impl GameState {
         self.player_hands[hand_index + 1].add_card(card2);
         self.player_hands[hand_index].set_split();
 
-        // If splitting aces and no hit allowed, stand immediately
+        // Split aces that take no hits stand at once, except a hand that drew
+        // another ace and can still be resplit.
         if split_card.rank == Rank::Ace && !self.config.allow_hit_split_aces {
-            self.player_hands[hand_index].set_standing();
-            self.player_hands[hand_index + 1].set_standing();
-            self.advance_to_next_hand(hand_index + 1);
+            for index in 0..self.player_hands.len() {
+                if self.is_split_ace_without_hits(index)
+                    && self.player_hands[index].is_active()
+                    && !self.can_split(index)
+                {
+                    self.player_hands[index].set_standing();
+                }
+            }
+            if !self.player_hands[hand_index].is_active() {
+                self.advance_to_next_hand(hand_index);
+            }
         }
 
         Ok(())
@@ -619,14 +639,15 @@ impl GameState {
                 }
             } else if hand.is_bust() {
                 Outcome::Bust
-            } else if self.config.five_card_charlie && hand.len() >= 5 {
-                Outcome::Win
             } else if hand.is_blackjack() && !dealer_blackjack {
                 Outcome::Blackjack
             } else if dealer_blackjack && !hand.is_blackjack() {
                 Outcome::Lose
             } else if dealer_blackjack && hand.is_blackjack() {
                 Outcome::Push
+            } else if self.config.five_card_charlie && hand.len() >= 5 {
+                // A dealer blackjack, checked above, still beats a charlie.
+                Outcome::Win
             } else if dealer_bust {
                 Outcome::Win
             } else {
@@ -1079,6 +1100,117 @@ mod tests {
 
             assert_eq!(game.outcomes[0].outcome, outcome, "{surrender_type:?}");
             assert_eq!(game.outcomes[0].payout, payout, "{surrender_type:?}");
+        }
+    }
+
+    /// A seed whose first deal gives the player a pair of aces and whose split
+    /// then deals another ace to the first hand.
+    fn ace_resplit_seed() -> u64 {
+        (0..1_000_000)
+            .find(|seed| {
+                let mut deck = Deck::with_seed(6, *seed);
+                let cards: Vec<Card> = (0..6).map(|_| deck.draw().unwrap()).collect();
+                let (player_1, dealer_hole, player_2, dealer_up) =
+                    (cards[0], cards[1], cards[2], cards[3]);
+                let mut dealer = Hand::new();
+                dealer.add_card(dealer_hole);
+                dealer.add_card(dealer_up);
+                player_1.rank == Rank::Ace
+                    && player_2.rank == Rank::Ace
+                    && dealer_up.rank != Rank::Ace
+                    && !dealer.is_blackjack()
+                    && cards[4].rank == Rank::Ace
+                    && cards[5].rank != Rank::Ace
+            })
+            .expect("a suitable deterministic shuffle")
+    }
+
+    #[test]
+    fn test_split_aces_that_draw_an_ace_can_be_resplit() {
+        let config = GameConfig {
+            allow_resplit_aces: true,
+            allow_hit_split_aces: false,
+            ..GameConfig::default()
+        };
+        let mut game = GameState::with_seed(config, ace_resplit_seed());
+        game.apply(Action::Deal).unwrap();
+        game.apply(Action::Split).unwrap();
+
+        // The first hand drew another ace: it waits for a resplit, and split aces
+        // still take no hits.
+        assert_eq!(game.phase, GamePhase::PlayerTurn { hand_index: 0 });
+        assert_eq!(game.available_actions(), vec![Action::Stand, Action::Split]);
+        assert!(matches!(
+            game.apply(Action::Hit),
+            Err(GameError::InvalidAction { .. })
+        ));
+        assert!(matches!(
+            game.apply(Action::Double),
+            Err(GameError::CannotDouble(_))
+        ));
+        assert!(game.player_hands[1].is_standing());
+
+        game.apply(Action::Split).unwrap();
+        assert_eq!(game.player_hands.len(), 3);
+        assert!(game
+            .player_hands
+            .iter()
+            .all(|hand| hand.cards()[0].rank == Rank::Ace && hand.len() == 2));
+    }
+
+    #[test]
+    fn test_split_aces_stand_without_resplit_rule() {
+        let mut game = GameState::with_seed(GameConfig::default(), ace_resplit_seed());
+        game.apply(Action::Deal).unwrap();
+        game.apply(Action::Split).unwrap();
+
+        assert!(game.is_finished());
+        assert!(game.player_hands.iter().all(|hand| hand.len() == 2));
+    }
+
+    #[test]
+    fn test_dealer_blackjack_beats_five_card_charlie_without_peek() {
+        // Without a hole-card check the dealer's blackjack turns up after the
+        // player has drawn five cards. A blackjack beats every hand but another
+        // blackjack.
+        let config = GameConfig {
+            five_card_charlie: true,
+            dealer_peeks: false,
+            ..GameConfig::default()
+        };
+        let mut game = GameState::with_seed(config, 1);
+        let mut player = Hand::new();
+        for rank in [Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Two] {
+            player.add_card(card(rank, Suit::Spades));
+        }
+        game.player_hands = vec![player];
+        game.dealer_hand.add_card(card(Rank::King, Suit::Clubs));
+        game.dealer_hand.add_card(card(Rank::Ace, Suit::Hearts));
+
+        game.calculate_outcomes();
+
+        assert_eq!(game.outcomes[0].outcome, Outcome::Lose);
+        assert_eq!(game.outcomes[0].payout, -1.0);
+    }
+
+    #[test]
+    fn test_shoe_uses_the_configured_reshuffle_threshold() {
+        let config = GameConfig {
+            num_decks: 1,
+            reshuffle_threshold: 0.5,
+            ..GameConfig::default()
+        };
+        for mut game in [
+            GameState::new(config.clone()),
+            GameState::with_seed(config, 7),
+        ] {
+            // 27 of 52 left is above a half; 26 is not.
+            for _ in 0..25 {
+                game.deck.draw();
+            }
+            assert!(!game.deck.needs_reshuffle());
+            game.deck.draw();
+            assert!(game.deck.needs_reshuffle());
         }
     }
 }

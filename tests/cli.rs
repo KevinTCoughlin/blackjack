@@ -1,5 +1,8 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 fn bj() -> Command {
     Command::new(env!("CARGO_BIN_EXE_bj"))
@@ -54,4 +57,53 @@ fn malformed_state_returns_an_error_instead_of_panicking() {
     assert!(!output.status.success());
     assert!(stderr.contains("Invalid game state"));
     assert!(!stderr.contains("panicked"));
+}
+
+#[test]
+fn interactive_play_quits_at_end_of_input() {
+    // With stdin closed, `read_line` returns 0 bytes. That used to read as an
+    // invalid command (mid-hand) or as "play again" (after one), so the loop
+    // printed the table forever.
+    for input in ["", "s\n"] {
+        let mut child = bj()
+            .args(["--no-color", "play", "--seed", "1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let pid = child.id();
+        let (done, finished) = mpsc::channel();
+        thread::spawn(move || {
+            // Read at most 1 MB, so a runaway loop blocks on the pipe instead
+            // of filling memory until the timeout.
+            let mut stdout = Vec::new();
+            let read = child
+                .stdout
+                .take()
+                .unwrap()
+                .take(1_000_000)
+                .read_to_end(&mut stdout);
+            let _ = done.send(
+                read.and_then(|_| child.wait())
+                    .map(|status| (status, stdout)),
+            );
+        });
+        let Ok(output) = finished.recv_timeout(Duration::from_secs(10)) else {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            panic!("bj play did not exit at end of input {input:?}");
+        };
+        let (status, stdout) = output.unwrap();
+        let stdout = String::from_utf8_lossy(&stdout);
+
+        assert!(status.success(), "{input:?}");
+        assert!(stdout.ends_with("Thanks for playing!\n"), "{input:?}");
+        assert!(stdout.len() < 10_000, "{input:?}: {} bytes", stdout.len());
+    }
 }

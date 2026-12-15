@@ -41,6 +41,8 @@ pub mod strategy;
 
 #[cfg(test)]
 mod game_proptest;
+#[cfg(test)]
+mod rules_proptest;
 
 // Re-export commonly used types
 pub use card::{Card, Rank, Suit};
