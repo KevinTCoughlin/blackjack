@@ -107,3 +107,82 @@ fn interactive_play_quits_at_end_of_input() {
         assert!(stdout.len() < 10_000, "{input:?}: {} bytes", stdout.len());
     }
 }
+
+fn pipe(args: &[&str], input: &[u8]) -> std::process::Output {
+    let mut child = bj()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// Plays `rounds` rounds through the stateless commands, standing on every
+/// hand and dealing the next round with `bj deal`. Returns the final state and
+/// the cards left in the shoe after each deal.
+fn stateless_rounds(seed: &str, rounds: usize) -> (serde_json::Value, Vec<usize>) {
+    let mut state = bj().args(["new", "--seed", seed]).output().unwrap().stdout;
+    let mut remaining = Vec::new();
+    for round in 0..rounds {
+        // Settle the round, then deal the next one.
+        for _ in 0..8 {
+            let value: serde_json::Value = serde_json::from_slice(&state).unwrap();
+            let action = match value["phase"]["type"].as_str().unwrap() {
+                "Finished" => break,
+                "Insurance" => "insurance",
+                _ => "stand",
+            };
+            let output = pipe(&[action], &state);
+            assert!(output.status.success(), "{action}: {output:?}");
+            state = output.stdout;
+        }
+        let output = pipe(&["deal"], &state);
+        assert!(output.status.success(), "round {round}: {output:?}");
+        state = output.stdout;
+        let value: serde_json::Value = serde_json::from_slice(&state).unwrap();
+        let cards = value["deck"]["cards"].as_array().unwrap().len();
+        let dealt = value["deck"]["dealt"].as_u64().unwrap() as usize;
+        remaining.push(cards - dealt);
+    }
+    (serde_json::from_slice(&state).unwrap(), remaining)
+}
+
+#[test]
+fn deal_starts_the_next_round_from_the_saved_shoe() {
+    let (state, remaining) = stateless_rounds("8", 12);
+    // Twelve rounds from one six-deck shoe, so the shoe keeps going down.
+    assert!(
+        remaining.windows(2).all(|pair| pair[1] < pair[0]),
+        "{remaining:?}"
+    );
+    // The same seed and moves give the same table.
+    assert_eq!(stateless_rounds("8", 12).0, state);
+}
+
+#[test]
+fn interactive_play_deals_many_rounds_from_one_shoe() {
+    let config = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("one-deck.toml");
+    std::fs::write(&config, "num_decks = 1\nallow_insurance = false\n").unwrap();
+    // Stand, then press Enter to play again, for 40 rounds: a one-deck shoe
+    // has to reshuffle several times.
+    let input = "s\n\n".repeat(40) + "s\nn\n";
+    let output = pipe(
+        &[
+            "--no-color",
+            "play",
+            "--seed",
+            "4",
+            "--config",
+            config.to_str().unwrap(),
+        ],
+        input.as_bytes(),
+    );
+    std::fs::remove_file(&config).unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(!stdout.contains("Error"), "{stdout}");
+    assert!(stdout.ends_with("Thanks for playing!\n"));
+}

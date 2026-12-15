@@ -47,6 +47,13 @@ enum Commands {
         seed: Option<u64>,
     },
 
+    /// Deal the next round from the same shoe (after a round is finished)
+    Deal {
+        /// Output format: json or pretty
+        #[arg(short, long, default_value = "json")]
+        format: String,
+    },
+
     /// Take a hit (draw another card)
     Hit {
         /// Output format: json or pretty
@@ -153,6 +160,7 @@ fn main() {
             config,
             seed,
         } => cmd_new(&format, config.as_deref(), seed),
+        Commands::Deal { format } => cmd_action(Action::Deal, &format),
         Commands::Hit { format } => cmd_action(Action::Hit, &format),
         Commands::Stand { format } => cmd_action(Action::Stand, &format),
         Commands::Double { format } => cmd_action(Action::Double, &format),
@@ -227,9 +235,8 @@ fn cmd_action(action: Action, format: &str) -> Result<(), String> {
 
 fn cmd_play(config_path: Option<&str>, seed: Option<u64>) -> Result<(), String> {
     let config = load_config(config_path)?;
-    let mut current_seed = seed;
 
-    let mut state = match current_seed {
+    let mut state = match seed {
         Some(s) => GameState::with_seed(config, s),
         None => GameState::new(config),
     };
@@ -261,11 +268,8 @@ fn cmd_play(config_path: Option<&str>, seed: Option<u64>) -> Result<(), String> 
             if response == "n" || response == "no" || response == "q" {
                 break;
             } else {
-                current_seed = current_seed.map(|value| value.wrapping_add(1));
-                state = match current_seed {
-                    Some(seed) => GameState::with_seed(state.config.clone(), seed),
-                    None => GameState::new(state.config.clone()),
-                };
+                // The next round comes from the same shoe, which reshuffles
+                // when it falls to the configured threshold.
                 state.apply(Action::Deal).map_err(|e| e.to_string())?;
                 continue;
             }
@@ -340,17 +344,24 @@ fn cmd_demo(
     let mut blackjacks = 0u32;
     let mut total_payout = 0.0f32;
 
+    // Every game is dealt from one shoe, which reshuffles when it falls to the
+    // configured threshold.
+    let mut state = match seed {
+        Some(s) => GameState::with_seed(config, s),
+        None => GameState::new(config),
+    };
+    let mut strategy_rng = seed.map(ChaCha8Rng::seed_from_u64);
+
     for game_num in 0..count {
-        let game_seed = seed.map(|s| s.wrapping_add(game_num as u64));
-
-        let mut state = match game_seed {
-            Some(s) => GameState::with_seed(config.clone(), s),
-            None => GameState::new(config.clone()),
-        };
-        let mut strategy_rng = game_seed.map(ChaCha8Rng::seed_from_u64);
-
         if verbose {
             println!("=== Game {} ===", game_num + 1);
+        }
+
+        if state.is_finished() {
+            if verbose {
+                println!("Action: {:?}", Action::Deal);
+            }
+            state.apply(Action::Deal).map_err(|e| e.to_string())?;
         }
 
         // Play the game

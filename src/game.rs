@@ -44,7 +44,8 @@ pub enum GamePhase {
     PlayerTurn { hand_index: usize },
     /// Dealer reveals and plays
     DealerTurn,
-    /// Game complete, outcomes determined
+    /// Round complete, outcomes determined. [`Action::Deal`] starts the next
+    /// round from the same shoe.
     Finished,
 }
 
@@ -64,7 +65,9 @@ impl std::fmt::Display for GamePhase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value")]
 pub enum Action {
-    /// Start a new hand (deal initial cards)
+    /// Start a new hand (deal initial cards). Legal before the first round and
+    /// after a round is settled; the shoe carries over between rounds and is
+    /// reshuffled when it falls to the configured threshold.
     Deal,
     /// Take another card
     Hit,
@@ -199,7 +202,7 @@ impl GameState {
         }
 
         match (&self.phase, &action) {
-            (GamePhase::Betting, Action::Deal) => self.deal(),
+            (GamePhase::Betting | GamePhase::Finished, Action::Deal) => self.deal(),
             (GamePhase::Insurance, Action::Insurance(accept)) => self.handle_insurance(*accept),
             (GamePhase::PlayerTurn { hand_index }, Action::Hit) => self.hit(*hand_index),
             (GamePhase::PlayerTurn { hand_index }, Action::Stand) => self.stand(*hand_index),
@@ -216,6 +219,10 @@ impl GameState {
     }
 
     /// Returns the list of valid actions in the current state.
+    ///
+    /// A settled round lists none, so a loop that plays until this is empty
+    /// ends with the round. [`Action::Deal`] is still accepted then and deals
+    /// the next round.
     pub fn available_actions(&self) -> Vec<Action> {
         match &self.phase {
             GamePhase::Betting => vec![Action::Deal],
@@ -511,7 +518,7 @@ impl GameState {
                 "Splitting not allowed in this situation".to_string(),
             ));
         }
-        if self.deck.remaining() < 2 {
+        if self.deck.remaining() < 2 && self.cards_left() < 2 {
             return Err(GameError::DeckExhausted);
         }
 
@@ -524,11 +531,11 @@ impl GameState {
         let new_hand = Hand::from_split(split_card);
         self.player_hands.insert(hand_index + 1, new_hand);
 
-        // Deal one card to each hand
+        // Deal one card to each hand. Each goes on the table before the next
+        // draw, which may have to shuffle the discards back in.
         let card1 = self.draw_card()?;
-        let card2 = self.draw_card()?;
-
         self.player_hands[hand_index].add_card(card1);
+        let card2 = self.draw_card()?;
         self.player_hands[hand_index + 1].add_card(card2);
         self.player_hands[hand_index].set_split();
 
@@ -594,7 +601,7 @@ impl GameState {
     fn play_dealer(&mut self) {
         // Dealer plays according to rules
         while self.dealer_should_hit() {
-            if let Some(card) = self.deck.draw() {
+            if let Ok(card) = self.draw_card() {
                 self.dealer_hand.add_card(card);
             } else {
                 break;
@@ -720,9 +727,28 @@ impl GameState {
         }
     }
 
-    /// Draws a card from the deck.
+    /// Draws a card from the shoe. A shoe that runs out mid-round gets the
+    /// discards shuffled back in, leaving the cards on the table out.
     fn draw_card(&mut self) -> Result<Card, GameError> {
+        if self.deck.remaining() == 0 {
+            let in_play = self.cards_in_play();
+            self.deck.reshuffle_discards(&in_play);
+        }
         self.deck.draw().ok_or(GameError::DeckExhausted)
+    }
+
+    /// The cards on the table: every player hand and the dealer's.
+    fn cards_in_play(&self) -> Vec<Card> {
+        self.player_hands
+            .iter()
+            .chain(std::iter::once(&self.dealer_hand))
+            .flat_map(|hand| hand.cards().iter().copied())
+            .collect()
+    }
+
+    /// Cards that can still be drawn this round: the shoe plus the discards.
+    fn cards_left(&self) -> usize {
+        self.deck.total().saturating_sub(self.cards_in_play().len())
     }
 
     /// Returns true if the game is finished.
@@ -955,7 +981,19 @@ mod tests {
     #[test]
     fn test_failed_split_does_not_mutate_hands() {
         let mut game = setup_game();
-        while game.deck.draw().is_some() {}
+        // A five-card shoe, all dealt: four cards on the table and a single
+        // discard, one short of what a split draws.
+        let table = [
+            card(Rank::Eight, Suit::Spades),
+            card(Rank::Eight, Suit::Hearts),
+            card(Rank::Ten, Suit::Clubs),
+            card(Rank::Seven, Suit::Diamonds),
+            card(Rank::Two, Suit::Clubs),
+        ];
+        let mut deck = serde_json::to_value(&game.deck).unwrap();
+        deck["cards"] = serde_json::to_value(table).unwrap();
+        deck["dealt"] = serde_json::json!(5);
+        game.deck = serde_json::from_value(deck).unwrap();
 
         let mut pair = Hand::new();
         pair.add_card(card(Rank::Eight, Suit::Spades));
@@ -1211,6 +1249,96 @@ mod tests {
             assert!(!game.deck.needs_reshuffle());
             game.deck.draw();
             assert!(game.deck.needs_reshuffle());
+        }
+    }
+
+    /// Stands, or declines insurance, until the round is settled.
+    fn finish_round(game: &mut GameState) {
+        while !game.is_finished() {
+            let action = if matches!(game.phase, GamePhase::Insurance) {
+                Action::Insurance(false)
+            } else {
+                Action::Stand
+            };
+            game.apply(action).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_a_finished_round_deals_again_from_the_same_shoe() {
+        let mut game = setup_game();
+        game.apply(Action::Deal).unwrap();
+        finish_round(&mut game);
+        let remaining = game.deck.remaining();
+
+        game.apply(Action::Deal).unwrap();
+
+        // The next round comes from the same shoe, not a fresh one.
+        assert_eq!(game.deck.remaining(), remaining - 4);
+        assert_eq!(game.player_hands.len(), 1);
+        assert_eq!(game.player_hands[0].len(), 2);
+        assert_eq!(game.dealer_hand.len(), 2);
+        if !game.is_finished() {
+            assert!(game.outcomes.is_empty());
+        }
+        // A finished round still lists no actions, so loops that play until
+        // `available_actions` is empty end with the round.
+        finish_round(&mut game);
+        assert!(game.available_actions().is_empty());
+    }
+
+    #[test]
+    fn test_rounds_reshuffle_the_shoe_at_the_threshold() {
+        let config = GameConfig {
+            num_decks: 1,
+            reshuffle_threshold: 0.25,
+            ..GameConfig::default()
+        };
+        let mut game = GameState::with_seed(config, 99);
+        let mut reshuffles = 0;
+        for _ in 0..60 {
+            let remaining = game.deck.remaining();
+            game.apply(Action::Deal).unwrap();
+            if remaining <= 13 {
+                reshuffles += 1;
+                assert_eq!(game.deck.remaining(), 52 - 4);
+            } else {
+                assert_eq!(game.deck.remaining(), remaining - 4);
+            }
+            finish_round(&mut game);
+        }
+        assert!(reshuffles >= 5, "only {reshuffles} reshuffles in 60 rounds");
+    }
+
+    #[test]
+    fn test_an_empty_shoe_mid_round_reshuffles_the_discards() {
+        let config = GameConfig {
+            num_decks: 1,
+            allow_insurance: false,
+            ..GameConfig::default()
+        };
+        let mut game = GameState::with_seed(config, 3);
+        game.apply(Action::Deal).unwrap();
+        finish_round(&mut game);
+        loop {
+            game.apply(Action::Deal).unwrap();
+            if game.current_hand_index().is_some() && game.player_hands[0].value() < 21 {
+                break;
+            }
+            finish_round(&mut game);
+        }
+        while game.deck.draw().is_some() {}
+
+        // The player can still hit, and the dealer still plays to 17.
+        game.apply(Action::Hit).unwrap();
+        finish_round(&mut game);
+        let in_play: usize =
+            game.player_hands.iter().map(Hand::len).sum::<usize>() + game.dealer_hand.len();
+        assert_eq!(game.deck.dealt_cards().len(), in_play);
+        assert_eq!(game.deck.remaining() + in_play, 52);
+        let live = game.player_hands.iter().any(|hand| !hand.is_bust());
+        if live {
+            assert!(game.dealer_hand.value() >= 17, "{:?}", game.dealer_hand);
         }
     }
 }

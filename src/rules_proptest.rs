@@ -1,9 +1,13 @@
 //! Property tests for the rules of a round, each checked against an oracle
 //! written apart from the game code: hand totals, settlement in chips, the
 //! dealer's draw, determinism, the stateless JSON round trip and corrupt saves.
+//! The multi-round properties deal round after round from one shoe: chips and
+//! cards are conserved, the shoe reshuffles at its threshold, and a seeded game
+//! replays the same, reshuffles included.
 //!
 //! Cases default to 256 per property. Set `PROPTEST_CASES` to run more.
 
+use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use proptest::prelude::*;
@@ -226,6 +230,207 @@ fn play_round(
     Err(TestCaseError::fail("round did not finish in 100 moves"))
 }
 
+/// Settles a finished round like a chip ledger. Every stake leaves the
+/// bankroll when it is bet and each settlement returns what the oracle says.
+/// What the player is up or down must equal the payouts the game reports,
+/// times the bet. Returns the player's net chips for the round.
+fn check_ledger(game: &GameState) -> Result<f64, TestCaseError> {
+    prop_assert!(game.is_finished());
+    let start = 1_000.0;
+    let mut bankroll = start;
+    let mut reported = 0.0f64;
+    prop_assert_eq!(game.outcomes.len(), game.player_hands.len());
+    for (index, (hand, outcome)) in game.player_hands.iter().zip(&game.outcomes).enumerate() {
+        let stake = if hand.is_doubled() { 2.0 * BET } else { BET };
+        bankroll -= stake;
+        let (expected, returned) = settle(game, hand);
+        prop_assert_eq!(outcome.hand_index, index);
+        prop_assert_eq!(
+            outcome.outcome,
+            expected,
+            "hand {} {:?} vs {:?}",
+            index,
+            hand,
+            game.dealer_hand
+        );
+        bankroll += returned;
+        reported += f64::from(outcome.payout);
+    }
+    if game.insurance_bet {
+        let side = BET / 2.0;
+        bankroll -= side;
+        let dealer = game.dealer_hand.cards();
+        if dealer.len() == 2 && best_total(dealer) == 21 {
+            bankroll += side + side * f64::from(game.config.insurance_pays);
+        }
+    }
+    let reported_chips = reported * BET;
+    prop_assert!(
+        (bankroll - start - reported_chips).abs() < 1e-3,
+        "ledger {} vs reported {}",
+        bankroll - start,
+        reported_chips
+    );
+    Ok(bankroll - start)
+}
+
+/// The dealer drew only on totals the house rules hit, and played out whenever
+/// a hand still needed beating.
+fn check_dealer(game: &GameState) -> Result<(), TestCaseError> {
+    let dealer = game.dealer_hand.cards();
+    let stands = game.config.dealer_stands_soft_17;
+    for drawn in 3..=dealer.len() {
+        prop_assert!(
+            dealer_should_hit(&dealer[..drawn - 1], stands),
+            "dealer drew on {:?}",
+            &dealer[..drawn - 1]
+        );
+    }
+    let dealer_blackjack = dealer.len() == 2 && best_total(dealer) == 21;
+    let live = game
+        .player_hands
+        .iter()
+        .any(|hand| !hand.is_bust() && !hand.is_surrendered() && !natural(hand));
+    if live && !dealer_blackjack {
+        prop_assert!(
+            !dealer_should_hit(dealer, stands),
+            "dealer stopped on {:?}",
+            dealer
+        );
+    }
+    Ok(())
+}
+
+fn multiset(cards: &[Card]) -> HashMap<Card, usize> {
+    let mut counts = HashMap::new();
+    for card in cards {
+        *counts.entry(*card).or_default() += 1;
+    }
+    counts
+}
+
+/// The shoe always holds `num_decks` full decks, and the cards on the table
+/// are among the cards dealt from it.
+fn check_cards(game: &GameState) -> Result<(), TestCaseError> {
+    let decks = usize::from(game.config.num_decks);
+    let shoe = multiset(game.deck.all_cards());
+    prop_assert_eq!(game.deck.total(), 52 * decks);
+    prop_assert_eq!(shoe.len(), 52);
+    prop_assert!(
+        shoe.values().all(|count| *count == decks),
+        "shoe is not {} full decks",
+        decks
+    );
+
+    let mut table: Vec<Card> = game
+        .player_hands
+        .iter()
+        .flat_map(|hand| hand.cards().iter().copied())
+        .collect();
+    table.extend(game.dealer_hand.cards().iter().copied());
+    let dealt = multiset(game.deck.dealt_cards());
+    for (card, count) in multiset(&table) {
+        prop_assert!(
+            dealt.get(&card).copied().unwrap_or(0) >= count,
+            "{:?} is on the table more often than it was dealt",
+            card
+        );
+    }
+    prop_assert!(table.len() + game.deck.remaining() <= game.deck.total());
+    Ok(())
+}
+
+/// One round of a multi-round game, as it stood when it was settled.
+struct Round {
+    /// Cards left in the shoe just before the deal.
+    remaining_before: usize,
+    /// The game straight after the deal.
+    dealt: GameState,
+    /// The settled game.
+    settled: GameState,
+}
+
+/// Deals `rounds` rounds from one shoe, choosing each move from the legal
+/// ones. With `round_trip`, the game goes through JSON before every action,
+/// the deals included, as it does between `bj` commands. With `burn_to`, each
+/// deal is followed by discarding all but that many cards of the shoe, so the
+/// shoe runs out mid-round.
+fn play_rounds(
+    config: &GameConfig,
+    seed: u64,
+    choices: &[u8],
+    rounds: usize,
+    round_trip: bool,
+    burn_to: Option<usize>,
+) -> Result<Vec<Round>, TestCaseError> {
+    let mut game = GameState::with_seed(config.clone(), seed);
+    let mut choices = choices.iter().cycle();
+    let mut played = Vec::new();
+    let through_json = |game: &GameState| -> Result<GameState, TestCaseError> {
+        let json = serde_json::to_string(game).map_err(|e| TestCaseError::fail(e.to_string()))?;
+        serde_json::from_str(&json).map_err(|e| TestCaseError::fail(e.to_string()))
+    };
+    for _ in 0..rounds {
+        if round_trip {
+            game = through_json(&game)?;
+        }
+        let remaining_before = game.deck.remaining();
+        if let Err(err) = game.apply(Action::Deal) {
+            return Err(TestCaseError::fail(format!(
+                "deal failed during {}: {err}",
+                game.phase
+            )));
+        }
+        check_cards(&game)?;
+        let dealt = game.clone();
+        if let Some(keep) = burn_to {
+            while game.deck.remaining() > keep {
+                game.deck.draw();
+            }
+        }
+        let mut moves = 0;
+        while !game.is_finished() {
+            moves += 1;
+            prop_assert!(moves <= 100, "round did not finish in 100 moves");
+            let actions = game.available_actions();
+            prop_assert!(!actions.is_empty(), "no legal action during {}", game.phase);
+            let choice = usize::from(*choices.next().unwrap_or(&0));
+            let action = actions[choice % actions.len()].clone();
+            if round_trip {
+                game = through_json(&game)?;
+            }
+            if let Err(err) = game.apply(action.clone()) {
+                return Err(TestCaseError::fail(format!(
+                    "legal {action} failed during {}: {err}",
+                    game.phase
+                )));
+            }
+            check_cards(&game)?;
+        }
+        played.push(Round {
+            remaining_before,
+            dealt,
+            settled: game.clone(),
+        });
+    }
+    Ok(played)
+}
+
+/// A config that deals from a small shoe now and then, so reshuffles and an
+/// empty shoe mid-round both come up.
+fn shoe_config_strategy() -> impl Strategy<Value = GameConfig> {
+    (
+        config_strategy(),
+        prop::sample::select(vec![1u8, 1, 2, 6, 8]),
+        prop::sample::select(vec![0.1f32, 0.2, 0.25, 0.3, 0.4, 0.5]),
+    )
+        .prop_map(|(config, num_decks, reshuffle_threshold)| GameConfig {
+            num_decks,
+            reshuffle_threshold,
+            ..config
+        })
+}
+
 proptest! {
     #[test]
     fn hand_totals_match_every_ace_count(
@@ -263,37 +468,7 @@ proptest! {
     ) {
         let game = play_round(&config, seed, &choices, false)?;
 
-        // The player's chips: every stake leaves the bankroll when it is bet and
-        // each settlement returns what the oracle says. What the player is up or
-        // down must equal the payouts the game reports, times the bet.
-        let start = 1_000.0;
-        let mut bankroll = start;
-        let mut reported = 0.0f64;
-        prop_assert_eq!(game.outcomes.len(), game.player_hands.len());
-        for (index, (hand, outcome)) in game.player_hands.iter().zip(&game.outcomes).enumerate() {
-            let stake = if hand.is_doubled() { 2.0 * BET } else { BET };
-            bankroll -= stake;
-            let (expected, returned) = settle(&game, hand);
-            prop_assert_eq!(outcome.hand_index, index);
-            prop_assert_eq!(outcome.outcome, expected, "hand {} {:?} vs {:?}", index, hand, game.dealer_hand);
-            bankroll += returned;
-            reported += f64::from(outcome.payout);
-        }
-        if game.insurance_bet {
-            let side = BET / 2.0;
-            bankroll -= side;
-            let dealer = game.dealer_hand.cards();
-            if dealer.len() == 2 && best_total(dealer) == 21 {
-                bankroll += side + side * f64::from(game.config.insurance_pays);
-            }
-        }
-        let reported_chips = reported * BET;
-        prop_assert!(
-            (bankroll - start - reported_chips).abs() < 1e-3,
-            "ledger {} vs reported {}",
-            bankroll - start,
-            reported_chips
-        );
+        check_ledger(&game)?;
     }
 
     #[test]
@@ -303,26 +478,7 @@ proptest! {
         choices in prop::collection::vec(any::<u8>(), 1..24),
     ) {
         let game = play_round(&config, seed, &choices, false)?;
-        let dealer = game.dealer_hand.cards();
-        let stands = config.dealer_stands_soft_17;
-
-        // Every card the dealer drew was drawn on a total the rules hit.
-        for drawn in 3..=dealer.len() {
-            prop_assert!(
-                dealer_should_hit(&dealer[..drawn - 1], stands),
-                "dealer drew on {:?}",
-                &dealer[..drawn - 1]
-            );
-        }
-        // And the dealer plays out whenever a hand still needs beating.
-        let dealer_blackjack = dealer.len() == 2 && best_total(dealer) == 21;
-        let live = game
-            .player_hands
-            .iter()
-            .any(|hand| !hand.is_bust() && !hand.is_surrendered() && !natural(hand));
-        if live && !dealer_blackjack {
-            prop_assert!(!dealer_should_hit(dealer, stands), "dealer stopped on {:?}", dealer);
-        }
+        check_dealer(&game)?;
     }
 
     #[test]
@@ -369,6 +525,77 @@ proptest! {
             prop_assert!(applied.is_ok(), "{:?}", applied);
         }
         prop_assert!(game.is_finished());
+    }
+
+    #[test]
+    fn many_rounds_conserve_chips_and_cards(
+        config in shoe_config_strategy(),
+        seed in any::<u64>(),
+        choices in prop::collection::vec(any::<u8>(), 1..24),
+        rounds in 2usize..40,
+        burn_to in prop::option::of(0usize..6),
+    ) {
+        // `play_rounds` checks the cards after every action. Each round must
+        // also settle like a chip ledger on its own, and the dealer must keep
+        // to the house rules even when the shoe runs out mid-round.
+        let played = play_rounds(&config, seed, &choices, rounds, false, burn_to)?;
+        prop_assert_eq!(played.len(), rounds);
+        for round in &played {
+            check_ledger(&round.settled)?;
+            check_dealer(&round.settled)?;
+        }
+    }
+
+    #[test]
+    fn the_shoe_reshuffles_at_its_threshold(
+        config in shoe_config_strategy(),
+        seed in any::<u64>(),
+        choices in prop::collection::vec(any::<u8>(), 1..24),
+        rounds in 2usize..40,
+    ) {
+        let played = play_rounds(&config, seed, &choices, rounds, false, None)?;
+        let mut orders: Vec<Vec<Card>> = vec![];
+        for (index, round) in played.iter().enumerate() {
+            let total = round.dealt.deck.total();
+            let due = round.remaining_before as f32 / total as f32 <= config.reshuffle_threshold;
+            if index == 0 || due {
+                // A fresh or reshuffled shoe: the deal took the first four cards.
+                prop_assert_eq!(round.dealt.deck.remaining(), total - 4, "round {}", index);
+                orders.push(round.dealt.deck.all_cards().to_vec());
+            } else {
+                // Above the threshold the round continues the shoe.
+                prop_assert_eq!(
+                    round.dealt.deck.remaining(),
+                    round.remaining_before - 4,
+                    "round {}",
+                    index
+                );
+            }
+        }
+        // A seeded shoe gets a new order at each reshuffle.
+        for (index, order) in orders.iter().enumerate() {
+            for earlier in &orders[..index] {
+                prop_assert_ne!(order, earlier, "reshuffle {} repeated an earlier shoe", index);
+            }
+        }
+    }
+
+    #[test]
+    fn a_seeded_multi_round_game_replays_the_same(
+        config in shoe_config_strategy(),
+        seed in any::<u64>(),
+        choices in prop::collection::vec(any::<u8>(), 1..24),
+        rounds in 2usize..30,
+        burn_to in prop::option::of(0usize..6),
+    ) {
+        let first = play_rounds(&config, seed, &choices, rounds, false, burn_to)?;
+        let again = play_rounds(&config, seed, &choices, rounds, false, burn_to)?;
+        let piped = play_rounds(&config, seed, &choices, rounds, true, burn_to)?;
+        let json = |game: &GameState| serde_json::to_string(game).unwrap_or_default();
+        for (index, round) in first.iter().enumerate() {
+            prop_assert_eq!(json(&round.settled), json(&again[index].settled), "round {}", index);
+            prop_assert_eq!(json(&round.settled), json(&piped[index].settled), "round {}", index);
+        }
     }
 
     #[test]

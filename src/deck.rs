@@ -16,8 +16,16 @@ pub struct Deck {
     dealt: usize,
     num_decks: u8,
     reshuffle_threshold: f32,
-    #[serde(skip)]
+    /// The seed of a reproducible shoe. It is saved with the game, so a seeded
+    /// game reshuffles the same way after a JSON round trip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     rng_seed: Option<u64>,
+    /// How many times the shoe has been shuffled. A seeded shoe's shuffle `n`
+    /// draws from ChaCha stream `n` of the seed, so every reshuffle gives a new
+    /// order while the first shuffle stays what the seed always gave. Saves
+    /// from before this field load with 0.
+    #[serde(default)]
+    shuffles: u64,
 }
 
 impl Deck {
@@ -29,6 +37,7 @@ impl Deck {
             num_decks,
             reshuffle_threshold: 0.25,
             rng_seed: None,
+            shuffles: 0,
         };
         deck.reset_and_shuffle();
         deck
@@ -42,6 +51,7 @@ impl Deck {
             num_decks,
             reshuffle_threshold: 0.25,
             rng_seed: Some(seed),
+            shuffles: 0,
         };
         deck.reset_and_shuffle();
         deck
@@ -68,15 +78,21 @@ impl Deck {
     }
 
     /// Shuffles the remaining undealt cards using Fisher-Yates algorithm.
+    ///
+    /// A seeded shoe takes each shuffle from its own ChaCha stream of the seed,
+    /// so shuffles are reproducible but never repeat one another.
     pub fn shuffle(&mut self) {
-        let remaining = &mut self.cards[self.dealt..];
+        let dealt = self.dealt.min(self.cards.len());
+        let remaining = &mut self.cards[dealt..];
         if let Some(seed) = self.rng_seed {
             let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            rng.set_stream(self.shuffles);
             remaining.shuffle(&mut rng);
         } else {
             let mut rng = rand::rng();
             remaining.shuffle(&mut rng);
         }
+        self.shuffles = self.shuffles.wrapping_add(1);
     }
 
     /// Draws a card from the deck.
@@ -106,6 +122,33 @@ impl Deck {
         self.reset_and_shuffle();
     }
 
+    /// Shuffles the discards into a shoe that ran out mid-round. The cards on
+    /// the table (`in_play`) stay dealt; every other dealt card goes back in.
+    /// Does nothing if there is nothing to shuffle back.
+    pub(crate) fn reshuffle_discards(&mut self, in_play: &[Card]) {
+        let dealt = self.dealt.min(self.cards.len());
+        let mut table = in_play.to_vec();
+        let mut held = Vec::with_capacity(table.len());
+        let mut discards = Vec::new();
+        for card in &self.cards[..dealt] {
+            if let Some(index) = table.iter().position(|on_table| on_table == card) {
+                table.swap_remove(index);
+                held.push(*card);
+            } else {
+                discards.push(*card);
+            }
+        }
+        if discards.is_empty() {
+            return;
+        }
+        let undealt = self.cards.split_off(dealt);
+        self.cards = held;
+        self.dealt = self.cards.len();
+        self.cards.extend(undealt);
+        self.cards.extend(discards);
+        self.shuffle();
+    }
+
     /// Returns the number of cards remaining in the deck.
     pub fn remaining(&self) -> usize {
         self.cards.len().saturating_sub(self.dealt)
@@ -115,6 +158,12 @@ impl Deck {
     #[cfg(test)]
     pub(crate) fn dealt_cards(&self) -> &[Card] {
         &self.cards[..self.dealt]
+    }
+
+    /// Every card in the shoe, dealt or not.
+    #[cfg(test)]
+    pub(crate) fn all_cards(&self) -> &[Card] {
+        &self.cards
     }
 
     /// Returns the total number of cards in the deck.
@@ -204,5 +253,80 @@ mod tests {
         let cards1: Vec<_> = (0..10).filter_map(|_| deck1.draw()).collect();
         let cards2: Vec<_> = (0..10).filter_map(|_| deck2.draw()).collect();
         assert_ne!(cards1, cards2);
+    }
+
+    fn draw_all(deck: &mut Deck) -> Vec<Card> {
+        std::iter::from_fn(|| deck.draw()).collect()
+    }
+
+    #[test]
+    fn test_seeded_reshuffles_give_a_new_order_each_time() {
+        let mut deck = Deck::with_seed(1, 12345);
+        let mut orders = vec![draw_all(&mut deck)];
+        for _ in 0..4 {
+            deck.reshuffle();
+            orders.push(draw_all(&mut deck));
+        }
+        for (index, order) in orders.iter().enumerate() {
+            assert_eq!(order.len(), 52);
+            for earlier in &orders[..index] {
+                assert_ne!(
+                    order, earlier,
+                    "reshuffle {index} repeated an earlier order"
+                );
+            }
+        }
+
+        // The same seed gives the same orders again.
+        let mut again = Deck::with_seed(1, 12345);
+        assert_eq!(draw_all(&mut again), orders[0]);
+        for order in &orders[1..] {
+            again.reshuffle();
+            assert_eq!(&draw_all(&mut again), order);
+        }
+    }
+
+    #[test]
+    fn test_seeded_first_shuffle_is_unchanged() {
+        // Saved games and seeded demos keep the shoe they had before reshuffles
+        // got their own seeds.
+        let mut deck = Deck::with_seed(1, 12345);
+        let mut expected: Vec<Card> = Suit::all()
+            .into_iter()
+            .flat_map(|suit| {
+                Rank::all()
+                    .into_iter()
+                    .map(move |rank| Card::new(rank, suit))
+            })
+            .collect();
+        expected.shuffle(&mut ChaCha8Rng::seed_from_u64(12345));
+        assert_eq!(draw_all(&mut deck), expected);
+    }
+
+    #[test]
+    fn test_seeded_reshuffles_survive_a_json_save() {
+        let mut deck = Deck::with_seed(2, 77);
+        deck.reshuffle();
+        for _ in 0..30 {
+            deck.draw();
+        }
+        let json = serde_json::to_string(&deck).unwrap();
+        let mut saved: Deck = serde_json::from_str(&json).unwrap();
+        assert_eq!(draw_all(&mut saved), draw_all(&mut deck));
+        saved.reshuffle();
+        deck.reshuffle();
+        assert_eq!(draw_all(&mut saved), draw_all(&mut deck));
+    }
+
+    #[test]
+    fn test_saves_from_before_the_seed_was_kept_still_load() {
+        let mut value = serde_json::to_value(Deck::with_seed(1, 5)).unwrap();
+        let fields = value.as_object_mut().unwrap();
+        fields.remove("rng_seed");
+        fields.remove("shuffles");
+        let mut deck: Deck = serde_json::from_value(value).unwrap();
+        assert_eq!(deck.remaining(), 52);
+        deck.reshuffle();
+        assert_eq!(deck.remaining(), 52);
     }
 }

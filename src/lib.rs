@@ -29,6 +29,9 @@
 //! for outcome in &game.outcomes {
 //!     println!("Hand {}: {:?}", outcome.hand_index, outcome.outcome);
 //! }
+//!
+//! // Deal the next round from the same shoe
+//! game.apply(Action::Deal).unwrap();
 //! ```
 
 pub mod card;
