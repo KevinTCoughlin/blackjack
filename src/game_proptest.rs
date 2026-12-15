@@ -2,7 +2,8 @@
 //!
 //! A legal action sequence must conserve the shoe, keep every hand total in
 //! the range a single draw from a non-bust hand can reach, and never panic.
-//! Once the game is finished, every action leaves that terminal state unchanged.
+//! Once a round is finished, only a deal moves on, to the next round from the
+//! same shoe; every other action leaves the settled round unchanged.
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -202,10 +203,24 @@ fn apply_legal(game: &mut GameState, choice: usize) -> Result<(), TestCaseError>
 
 fn assert_terminal(game: &GameState) -> Result<(), TestCaseError> {
     prop_assert!(game.is_finished());
+    prop_assert!(game.available_actions().is_empty());
     let before = snapshot(game)?;
     for action in all_actions() {
         let mut next = game.clone();
         match try_apply(&mut next, action.clone())? {
+            Ok(()) if action == Action::Deal => {
+                // Deal starts the next round from the same shoe, reshuffled
+                // if it had fallen to the threshold.
+                let left = if game.deck.needs_reshuffle() {
+                    game.deck.total()
+                } else {
+                    game.deck.remaining()
+                };
+                prop_assert_eq!(next.deck.remaining() + 4, left);
+                prop_assert_eq!(next.player_hands.len(), 1);
+                prop_assert_eq!(next.dealer_hand.len(), 2);
+                prop_assert_eq!(next.deck.total(), game.deck.total());
+            }
             Ok(()) => {
                 return Err(TestCaseError::fail(format!(
                     "finished game accepted {action}"

@@ -42,6 +42,9 @@ bj play
 
 Controls: `h`=hit, `s`=stand, `d`=double, `p`=split, `u`=surrender, `q`=quit
 
+Every round in a session is dealt from one shoe, which is reshuffled once it
+falls to `reshuffle_threshold`.
+
 ### Unix-Style (Stateless)
 
 ```bash
@@ -50,6 +53,9 @@ bj new
 
 # Pipe state through actions
 bj new | bj hit | bj stand
+
+# Deal the next round from the same shoe once a round is finished
+bj new | bj stand | bj deal | bj stand
 
 # Save/restore game state without truncating the input before it is read
 bj new > game.json
@@ -60,7 +66,7 @@ bj stand < game.json
 ### Demo Mode
 
 ```bash
-# Run 100 games with basic strategy
+# Run 100 games with basic strategy, all dealt from one shoe
 bj demo -n 100
 
 # Visual demo with delay between actions
@@ -94,6 +100,7 @@ bj new -f pretty
 | Command | Description |
 |---------|-------------|
 | `bj new` | Start a new game (deal initial cards) |
+| `bj deal` | Deal the next round from the same shoe |
 | `bj hit` | Take another card |
 | `bj stand` | Stop taking cards |
 | `bj double` | Double down |
@@ -111,7 +118,7 @@ bj new -f pretty
 | `--no-color` | Disable colored output (global; place before the command) |
 | `-f, --format` | Output format for stateless commands: `json` (default) or `pretty` |
 | `-c, --config` | TOML config for `new`, `play`, `demo`, and `rules` |
-| `--seed` | Reproducible shuffle for `new`, `play`, and `demo` |
+| `--seed` | Reproducible shuffle for `new`, `play`, and `demo`. Each reshuffle gets its own order, derived from the seed, and the seed is saved in the JSON state so piped games reshuffle the same way |
 
 ## Configuration
 
@@ -187,6 +194,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             outcome.payout
         );
     }
+
+    // Deal the next round from the same shoe. A settled round lists no
+    // available actions, but it accepts `Deal`.
+    game.apply(Action::Deal)?;
 
     Ok(())
 }
