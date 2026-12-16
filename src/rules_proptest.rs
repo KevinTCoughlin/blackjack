@@ -340,6 +340,156 @@ fn check_cards(game: &GameState) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// What the table offers at each decision, from the written rules.
+fn check_table_rules(game: &GameState) -> Result<(), TestCaseError> {
+    let config = &game.config;
+    let actions = game.available_actions();
+    match game.phase {
+        GamePhase::Insurance => {
+            prop_assert!(config.allow_insurance);
+            prop_assert_eq!(game.dealer_upcard().rank, Rank::Ace);
+        }
+        GamePhase::PlayerTurn { hand_index } => {
+            let hand = &game.player_hands[hand_index];
+            let total = best_total(hand.cards());
+            let split_ace = hand.is_split() && hand.cards()[0].rank == Rank::Ace;
+            prop_assert!(hand.is_active(), "turn on a finished hand {:?}", hand);
+            prop_assert!(total <= 21);
+            prop_assert!(actions.contains(&Action::Stand));
+            prop_assert_eq!(
+                actions.contains(&Action::Hit),
+                total < 21 && !(split_ace && !config.allow_hit_split_aces),
+                "hit on {:?}",
+                hand
+            );
+            if actions.contains(&Action::Double) {
+                prop_assert!(config.allow_double);
+                prop_assert_eq!(hand.len(), 2);
+                prop_assert!(total < 21);
+                prop_assert!(!hand.is_split() || config.allow_double_after_split);
+                let hard = !soft(hand.cards());
+                let allowed = match config.double_on {
+                    DoubleRule::Any => true,
+                    DoubleRule::Hard9To11 => hard && (9..=11).contains(&total),
+                    DoubleRule::Hard10Or11 => hard && (10..=11).contains(&total),
+                    DoubleRule::Hard11Only => hard && total == 11,
+                };
+                prop_assert!(allowed, "double on {:?} under {:?}", hand, config.double_on);
+            }
+            if actions.contains(&Action::Split) {
+                prop_assert!(config.allow_split);
+                prop_assert!(hand.len() == 2 && hand.cards()[0].rank == hand.cards()[1].rank);
+                prop_assert!(game.player_hands.len() < usize::from(config.max_splits));
+                prop_assert!(!split_ace || config.allow_resplit_aces);
+            }
+            prop_assert_eq!(
+                actions.contains(&Action::Surrender),
+                config.allow_surrender
+                    && config.surrender_type != SurrenderType::None
+                    && hand_index == 0
+                    && game.player_hands.len() == 1
+                    && hand.len() == 2
+                    && !hand.is_split()
+            );
+            // A peeked dealer blackjack never reaches the player's turn.
+            if game.dealer_has_blackjack.is_some() {
+                prop_assert_eq!(game.dealer_has_blackjack, Some(false));
+            }
+        }
+        _ => prop_assert!(
+            !actions.is_empty() || game.is_finished() || game.phase == GamePhase::DealerTurn
+        ),
+    }
+    Ok(())
+}
+
+/// Straight after the deal: two cards each, and the round only goes on when
+/// nobody has a blackjack that ends it.
+fn check_after_deal(game: &GameState) -> Result<(), TestCaseError> {
+    let config = &game.config;
+    prop_assert_eq!(game.player_hands.len(), 1);
+    prop_assert_eq!(game.player_hands[0].len(), 2);
+    prop_assert_eq!(game.dealer_hand.len(), 2);
+    let upcard = game.dealer_upcard().rank;
+    let dealer_natural = best_total(game.dealer_hand.cards()) == 21;
+    let player_natural = natural(&game.player_hands[0]);
+    let early = config.allow_surrender && config.surrender_type == SurrenderType::Early;
+    let offered_insurance = config.allow_insurance && upcard == Rank::Ace;
+    prop_assert_eq!(game.phase == GamePhase::Insurance, offered_insurance);
+    if !offered_insurance {
+        if player_natural {
+            prop_assert!(game.is_finished(), "a player blackjack is paid at once");
+        } else if dealer_natural && config.dealer_peeks && !early {
+            prop_assert!(game.is_finished(), "a peeked blackjack ends the round");
+        } else {
+            prop_assert_eq!(&game.phase, &GamePhase::PlayerTurn { hand_index: 0 });
+        }
+    }
+    Ok(())
+}
+
+/// The shape of every settled hand: a double took one card, a surrender kept
+/// two, and a split ace with no hits took exactly one.
+fn check_finished_hands(game: &GameState) -> Result<(), TestCaseError> {
+    prop_assert_eq!(game.outcomes.len(), game.player_hands.len());
+    for hand in &game.player_hands {
+        if hand.is_doubled() {
+            prop_assert_eq!(hand.len(), 3, "doubled {:?}", hand);
+        }
+        if hand.is_surrendered() {
+            prop_assert_eq!(hand.len(), 2);
+            prop_assert_eq!(game.player_hands.len(), 1);
+        }
+        if hand.is_split() && hand.cards()[0].rank == Rank::Ace && !game.config.allow_hit_split_aces
+        {
+            prop_assert_eq!(hand.len(), 2, "split ace {:?}", hand);
+        }
+    }
+    prop_assert!(game.player_hands.len() <= usize::from(game.config.max_splits));
+    Ok(())
+}
+
+/// Every line of the pretty box is 43 columns wide, colour codes aside, unless
+/// a hand has more cards than the box can hold.
+fn check_pretty_widths(game: &GameState) -> Result<(), TestCaseError> {
+    for colour in [false, true] {
+        crate::output::set_color_enabled(colour);
+        let text = format_game_state(game, OutputFormat::Pretty);
+        for line in text.lines() {
+            let visible = strip_ansi(line);
+            let width = visible.chars().count();
+            let is_cards = visible.starts_with("│  Dealer:")
+                || visible.starts_with("│  You:")
+                || visible.starts_with("│  Hand ");
+            if is_cards {
+                prop_assert!(width >= 43, "{:?}", visible);
+                let cards = visible.matches('[').count();
+                if cards <= 5 {
+                    prop_assert_eq!(width, 43, "{:?}", visible);
+                }
+            } else {
+                prop_assert_eq!(width, 43, "{:?}\n{}", visible, text);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::new();
+    let mut escape = false;
+    for c in text.chars() {
+        if c == '\x1b' {
+            escape = true;
+        } else if escape {
+            escape = c != 'm';
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// One round of a multi-round game, as it stood when it was settled.
 struct Round {
     /// Cards left in the shoe just before the deal.
@@ -596,6 +746,42 @@ proptest! {
             prop_assert_eq!(json(&round.settled), json(&again[index].settled), "round {}", index);
             prop_assert_eq!(json(&round.settled), json(&piped[index].settled), "round {}", index);
         }
+    }
+
+    #[test]
+    fn every_round_follows_the_table_rules(
+        config in config_strategy(),
+        seed in any::<u64>(),
+        choices in prop::collection::vec(any::<u8>(), 1..24),
+    ) {
+        let mut game = GameState::with_seed(config.clone(), seed);
+        let mut choices = choices.iter().cycle();
+        let mut dealt = false;
+        for _ in 0..100 {
+            if game.is_finished() && dealt {
+                break;
+            }
+            check_table_rules(&game)?;
+            check_pretty_widths(&game)?;
+            let actions = game.available_actions();
+            let action = if game.is_finished() || matches!(game.phase, GamePhase::Betting) {
+                Action::Deal
+            } else {
+                let choice = usize::from(*choices.next().unwrap_or(&0));
+                actions[choice % actions.len()].clone()
+            };
+            let before = game.phase.clone();
+            let applied = game.apply(action.clone());
+            prop_assert!(applied.is_ok(), "{} during {}: {:?}", action, before, applied);
+            if action == Action::Deal {
+                dealt = true;
+                check_after_deal(&game)?;
+            }
+        }
+        prop_assert!(game.is_finished());
+        check_table_rules(&game)?;
+        check_pretty_widths(&game)?;
+        check_finished_hands(&game)?;
     }
 
     #[test]

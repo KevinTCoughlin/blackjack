@@ -135,8 +135,8 @@ fn soft_hand_strategy(
         if can_double && (3..=6).contains(&dealer_value) && actions.contains(&Action::Double) {
             return Some(Action::Double);
         }
-        // Stand vs 2, 7, 8
-        if dealer_value == 2 || dealer_value == 7 || dealer_value == 8 {
+        // Stand vs 2-8, including 3-6 when doubling is not allowed
+        if (2..=8).contains(&dealer_value) {
             return Some(Action::Stand);
         }
         // Hit vs 9, 10, A
@@ -291,6 +291,36 @@ mod tests {
         let state = GameState::new(GameConfig::default());
         let action = decide_action(&state, Strategy::Basic);
         assert_eq!(action, Some(Action::Deal));
+    }
+
+    /// Soft 18 is "double, else stand" against 3-6. With three cards, or where
+    /// doubling is not allowed, basic strategy stands; it never hits.
+    #[test]
+    fn test_soft_18_stands_against_3_to_6_when_it_cannot_double() {
+        use crate::card::{Card, Suit};
+        use crate::game::GamePhase;
+        use crate::hand::Hand;
+
+        for upcard in [Rank::Three, Rank::Four, Rank::Five, Rank::Six] {
+            let mut state = GameState::with_seed(GameConfig::default(), 1);
+            let mut hand = Hand::new();
+            for rank in [Rank::Ace, Rank::Two, Rank::Five] {
+                hand.add_card(Card::new(rank, Suit::Spades));
+            }
+            state.player_hands = vec![hand];
+            state.dealer_hand = Hand::new();
+            state
+                .dealer_hand
+                .add_card(Card::new(Rank::Nine, Suit::Hearts));
+            state.dealer_hand.add_card(Card::new(upcard, Suit::Hearts));
+            state.phase = GamePhase::PlayerTurn { hand_index: 0 };
+            assert!(!state.available_actions().contains(&Action::Double));
+            assert_eq!(
+                decide_action(&state, Strategy::Basic),
+                Some(Action::Stand),
+                "soft 18 (A,2,5) vs {upcard:?}"
+            );
+        }
     }
 
     #[test]

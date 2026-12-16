@@ -87,12 +87,12 @@ fn format_pretty(state: &GameState) -> String {
         };
 
         let cards_str = format_hand_cards(hand);
-        let padded = strip_ansi_for_padding(&cards_str, 28);
+        let padded = strip_ansi_for_padding(&cards_str, 31);
         output.push_str(&format!("│  {}{}│\n", hand_label, padded));
 
         // Hand status
         let status = format_hand_status(state, i, hand);
-        output.push_str(&format!("│{:>41}│\n", status));
+        output.push_str(&format!("│{}│\n", pad_ansi_left(&status, 41)));
     }
 
     output.push_str("├─────────────────────────────────────────┤\n");
@@ -115,6 +115,13 @@ fn strip_ansi_for_padding(s: &str, width: usize) -> String {
     let visible_len = strip_ansi_codes(s).chars().count();
     let padding = width.saturating_sub(visible_len);
     format!("{}{}", s, " ".repeat(padding))
+}
+
+/// Right-aligns a string containing ANSI codes to a visual width. `{:>N}`
+/// counts the escape codes as characters, so a coloured string comes out short.
+fn pad_ansi_left(s: &str, width: usize) -> String {
+    let visible_len = strip_ansi_codes(s).chars().count();
+    format!("{}{}", " ".repeat(width.saturating_sub(visible_len)), s)
 }
 
 /// Strips ANSI escape codes from a string
@@ -249,7 +256,22 @@ fn format_actions(state: &GameState) -> String {
         })
         .collect();
 
-    format!("│  {:<39}│\n", action_strs.join(" "))
+    // All five player actions take 44 columns, more than the box holds, so
+    // they wrap onto as many lines as they need.
+    let mut lines: Vec<String> = Vec::new();
+    for action in action_strs {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + action.chars().count() <= 39 => {
+                line.push(' ');
+                line.push_str(action);
+            }
+            _ => lines.push(action.to_string()),
+        }
+    }
+    lines
+        .iter()
+        .map(|line| format!("│  {:<39}│\n", line))
+        .collect()
 }
 
 /// Formats the game outcomes.
@@ -305,9 +327,11 @@ fn format_outcomes(state: &GameState) -> String {
         let payout_visible = strip_ansi_codes(&payout_str);
         let hand_label_len = hand_label.len();
 
-        let total_content = hand_label_len + outcome_visible.len() + payout_visible.len();
-        let spacing = if 37 > total_content {
-            37 - total_content
+        // 39 columns between "│  " and the closing "│".
+        let total_content =
+            hand_label_len + outcome_visible.chars().count() + payout_visible.chars().count();
+        let spacing = if 39 > total_content {
+            39 - total_content
         } else {
             1
         };

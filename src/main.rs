@@ -13,7 +13,7 @@ use rand_chacha::ChaCha8Rng;
 
 use blackjack::{
     decide_action, decide_action_with_rng, format_game_state, set_color_enabled, Action,
-    GameConfig, GameState, OutputFormat, Strategy,
+    GameConfig, GameState, HandOutcome, Outcome, OutputFormat, Strategy,
 };
 
 #[derive(Parser)]
@@ -338,11 +338,7 @@ fn cmd_demo(
     let config = load_config(config_path)?;
     let strategy: Strategy = strategy_str.parse()?;
 
-    let mut wins = 0u32;
-    let mut losses = 0u32;
-    let mut pushes = 0u32;
-    let mut blackjacks = 0u32;
-    let mut total_payout = 0.0f32;
+    let mut stats = DemoStats::default();
 
     // Every game is dealt from one shoe, which reshuffles when it falls to the
     // configured threshold.
@@ -391,51 +387,78 @@ fn cmd_demo(
             println!();
         }
 
-        // Collect statistics
         for outcome in &state.outcomes {
-            total_payout += outcome.payout;
-            match outcome.outcome {
-                blackjack::Outcome::Win => wins += 1,
-                blackjack::Outcome::Lose | blackjack::Outcome::Bust => losses += 1,
-                blackjack::Outcome::Push => pushes += 1,
-                blackjack::Outcome::Blackjack => {
-                    wins += 1;
-                    blackjacks += 1;
-                }
-                blackjack::Outcome::Surrender => losses += 1,
+            stats.record(outcome);
+        }
+    }
+
+    stats.print(count);
+    Ok(())
+}
+
+/// Running totals for `bj demo`. Wide types, so a long run neither wraps the
+/// counts nor loses the net payout to `f32` rounding: summed in `f32`, 20 million
+/// random-strategy games were 6,000 units out, and a 6:5 table drifted too.
+#[derive(Debug, Default)]
+struct DemoStats {
+    wins: u64,
+    losses: u64,
+    pushes: u64,
+    blackjacks: u64,
+    total_payout: f64,
+}
+
+impl DemoStats {
+    fn record(&mut self, outcome: &HandOutcome) {
+        self.total_payout += f64::from(outcome.payout);
+        match outcome.outcome {
+            Outcome::Win => self.wins += 1,
+            Outcome::Lose | Outcome::Bust | Outcome::Surrender => self.losses += 1,
+            Outcome::Push => self.pushes += 1,
+            Outcome::Blackjack => {
+                self.wins += 1;
+                self.blackjacks += 1;
             }
         }
     }
 
-    // Print statistics
-    let total_hands = wins + losses + pushes;
-    println!(
-        "=== Statistics ({} games, {} hands) ===",
-        count, total_hands
-    );
-    println!(
-        "Wins:       {} ({:.1}%)",
-        wins,
-        (wins as f32 / total_hands as f32) * 100.0
-    );
-    println!(
-        "Losses:     {} ({:.1}%)",
-        losses,
-        (losses as f32 / total_hands as f32) * 100.0
-    );
-    println!(
-        "Pushes:     {} ({:.1}%)",
-        pushes,
-        (pushes as f32 / total_hands as f32) * 100.0
-    );
-    println!("Blackjacks: {}", blackjacks);
-    println!(
-        "Net payout: {:.2} units ({:.2}%)",
-        total_payout,
-        (total_payout / total_hands as f32) * 100.0
-    );
+    fn total_hands(&self) -> u64 {
+        self.wins + self.losses + self.pushes
+    }
 
-    Ok(())
+    /// `part` as a percentage of the hands played.
+    fn percent(&self, part: f64) -> f64 {
+        part / self.total_hands() as f64 * 100.0
+    }
+
+    fn print(&self, games: u32) {
+        println!(
+            "=== Statistics ({} games, {} hands) ===",
+            games,
+            self.total_hands()
+        );
+        println!(
+            "Wins:       {} ({:.1}%)",
+            self.wins,
+            self.percent(self.wins as f64)
+        );
+        println!(
+            "Losses:     {} ({:.1}%)",
+            self.losses,
+            self.percent(self.losses as f64)
+        );
+        println!(
+            "Pushes:     {} ({:.1}%)",
+            self.pushes,
+            self.percent(self.pushes as f64)
+        );
+        println!("Blackjacks: {}", self.blackjacks);
+        println!(
+            "Net payout: {:.2} units ({:.2}%)",
+            self.total_payout,
+            self.percent(self.total_payout)
+        );
+    }
 }
 
 fn cmd_rules(config_path: Option<&str>) -> Result<(), String> {
@@ -521,4 +544,42 @@ fn cmd_rules(config_path: Option<&str>) -> Result<(), String> {
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome(outcome: Outcome, payout: f32) -> HandOutcome {
+        HandOutcome {
+            hand_index: 0,
+            outcome,
+            payout,
+        }
+    }
+
+    /// 20 million hands of a 6:5 table, as a long `bj demo` plays them. An
+    /// `f32` total stops counting small payouts long before this.
+    #[test]
+    fn demo_totals_stay_exact_over_a_long_run() {
+        let mut stats = DemoStats::default();
+        let rounds = 5_000_000u64;
+        for _ in 0..rounds {
+            stats.record(&outcome(Outcome::Lose, -1.0));
+            stats.record(&outcome(Outcome::Bust, -2.0));
+            stats.record(&outcome(Outcome::Blackjack, 1.2));
+            stats.record(&outcome(Outcome::Surrender, -0.5));
+        }
+        let expected = rounds as f64 * (-1.0 - 2.0 + f64::from(1.2f32) - 0.5);
+        assert!(
+            (stats.total_payout - expected).abs() < 0.01,
+            "{} vs {}",
+            stats.total_payout,
+            expected
+        );
+        assert_eq!(stats.total_hands(), 4 * rounds);
+        assert_eq!(stats.wins, rounds);
+        assert_eq!(stats.blackjacks, rounds);
+        assert_eq!(stats.losses, 3 * rounds);
+    }
 }
