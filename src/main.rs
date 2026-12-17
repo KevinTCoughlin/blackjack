@@ -226,8 +226,16 @@ fn read_state() -> Result<GameState, String> {
         input.push('\n');
     }
 
-    serde_json::from_str(&input)
-        .map_err(|e| format!("Failed to parse game state from stdin: {}", e))
+    let state: GameState = serde_json::from_str(&input)
+        .map_err(|e| format!("Failed to parse game state from stdin: {}", e))?;
+    // The rules travel with the game. Hold them to the limits a --config file
+    // must meet, so an edited save cannot play 20 split hands or pay a
+    // blackjack less than nothing.
+    state
+        .config
+        .validate()
+        .map_err(|e| format!("Saved game rules: {e}"))?;
+    Ok(state)
 }
 
 fn cmd_action(action: Action, format: &str) -> Result<(), String> {

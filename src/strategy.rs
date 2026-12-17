@@ -66,10 +66,11 @@ pub fn hint(state: &GameState) -> Option<Action> {
         return None;
     }
     let actions = state.available_actions();
-    if actions.is_empty() {
-        return None;
-    }
+    // A hand edited into a save can be one the chart never meets, such as a
+    // split ace on 16 that takes no hits. Standing is offered on every turn.
     basic_strategy_action(state, &actions)
+        .filter(|action| actions.contains(action))
+        .or_else(|| actions.contains(&Action::Stand).then_some(Action::Stand))
 }
 
 /// Implements basic strategy.
@@ -366,6 +367,29 @@ mod tests {
         state.apply(Action::Stand).unwrap();
         assert!(state.is_finished());
         assert_eq!(hint(&state), Some(Action::Deal));
+    }
+
+    #[test]
+    fn test_hint_is_offered_even_for_a_hand_the_chart_never_meets() {
+        use crate::card::{Card, Suit};
+        use crate::game::GamePhase;
+        use crate::hand::Hand;
+
+        // A split ace on soft 16 that takes no hits, as a save could be edited.
+        let mut state = GameState::with_seed(GameConfig::default(), 1);
+        let mut hand = Hand::from_split(Card::new(Rank::Ace, Suit::Spades));
+        hand.add_card(Card::new(Rank::Five, Suit::Clubs));
+        state.player_hands = vec![hand];
+        state.dealer_hand = Hand::new();
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Nine, Suit::Hearts));
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Ten, Suit::Hearts));
+        state.phase = GamePhase::PlayerTurn { hand_index: 0 };
+        assert_eq!(state.available_actions(), vec![Action::Stand]);
+        assert_eq!(hint(&state), Some(Action::Stand));
     }
 
     #[test]

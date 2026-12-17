@@ -224,15 +224,15 @@ fn format_hand_status(state: &GameState, hand_index: usize, hand: &Hand) -> Stri
         return "SURRENDERED".to_string();
     }
 
-    let value_str = format!("Value: {}", hand.value());
-
+    let mut status = format!("Value: {}", hand.value());
     if hand.is_soft() {
-        format!("{} (soft)", value_str)
-    } else if state.current_hand_index() == Some(hand_index) {
-        format!("{} ◄", value_str)
-    } else {
-        value_str
+        status.push_str(" (soft)");
     }
+    // The marker shows whose turn it is, soft hand or not.
+    if state.current_hand_index() == Some(hand_index) {
+        status.push_str(" ◄");
+    }
+    status
 }
 
 /// Formats the available actions.
@@ -382,6 +382,34 @@ mod tests {
         let output = format_game_state(&state, OutputFormat::Pretty);
         assert!(output.contains("BLACKJACK"));
         assert!(output.contains("Dealer"));
+    }
+
+    #[test]
+    fn test_the_turn_marker_shows_on_a_soft_hand() {
+        use crate::card::{Card, Rank, Suit};
+
+        set_color_enabled(false);
+        let mut state = GameState::with_seed(GameConfig::default(), 1);
+        let mut first = Hand::from_split(Card::new(Rank::Eight, Suit::Spades));
+        first.add_card(Card::new(Rank::Ten, Suit::Clubs));
+        let mut second = Hand::from_split(Card::new(Rank::Eight, Suit::Hearts));
+        second.add_card(Card::new(Rank::Ace, Suit::Clubs));
+        state.player_hands = vec![first, second];
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Nine, Suit::Hearts));
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Ten, Suit::Hearts));
+        state.phase = GamePhase::PlayerTurn { hand_index: 1 };
+
+        let output = format_game_state(&state, OutputFormat::Pretty);
+        let statuses: Vec<&str> = output
+            .lines()
+            .filter(|line| line.contains("Value: 1"))
+            .map(|line| line.trim_matches(|c| c == '│' || c == ' '))
+            .collect();
+        assert_eq!(statuses, ["Value: 18", "Value: 19 (soft) ◄"], "{output}");
     }
 
     #[test]

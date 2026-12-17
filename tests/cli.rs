@@ -225,3 +225,29 @@ fn question_mark_gives_a_hint_during_play() {
     assert!(stdout.contains("?=hint"), "{stdout}");
     assert!(!stdout.contains("Invalid command"), "{stdout}");
 }
+
+#[test]
+fn a_save_with_rules_a_config_file_would_reject_is_refused() {
+    let new_game = bj().args(["new", "--seed", "9"]).output().unwrap();
+    let state: serde_json::Value = serde_json::from_slice(&new_game.stdout).unwrap();
+    for (field, value) in [
+        ("max_splits", serde_json::json!(50)),
+        ("blackjack_pays", serde_json::json!(-1.5)),
+        ("num_decks", serde_json::json!(0)),
+        ("reshuffle_threshold", serde_json::json!(0.0)),
+    ] {
+        let mut edited = state.clone();
+        edited["config"][field] = value;
+        let output = pipe(&["stand"], edited.to_string().as_bytes());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{field}");
+        assert!(stderr.contains("Saved game rules"), "{field}: {stderr}");
+
+        let output = pipe(&["hint"], edited.to_string().as_bytes());
+        assert!(!output.status.success(), "hint with {field}");
+    }
+    // The untouched save still plays.
+    assert!(pipe(&["stand"], state.to_string().as_bytes())
+        .status
+        .success());
+}

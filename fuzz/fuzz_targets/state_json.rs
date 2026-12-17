@@ -24,6 +24,13 @@ fuzz_target!(|data: &[u8]| {
     let Ok(mut state) = serde_json::from_slice::<GameState>(json) else {
         return;
     };
+    // `bj hint`: a move the saved game offers, or none.
+    if let Some(suggested) = blackjack::hint(&state) {
+        assert!(
+            suggested == Action::Deal || state.available_actions().contains(&suggested),
+            "hint {suggested} not offered"
+        );
+    }
     let action = ACTIONS[usize::from(*choice) % ACTIONS.len()].clone();
     if state.apply(action).is_ok() {
         format_game_state(&state, OutputFormat::Json);

@@ -164,8 +164,8 @@ impl GameConfig {
         Ok(config)
     }
 
-    /// Validates the configuration values.
-    fn validate(&self) -> Result<(), ConfigError> {
+    /// Checks the values are in range, as a rules file must be.
+    pub fn validate(&self) -> Result<(), ConfigError> {
         if !(1..=8).contains(&self.num_decks) {
             return Err(ConfigError::ValidationError(
                 "num_decks must be between 1 and 8".to_string(),
