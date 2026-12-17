@@ -186,3 +186,68 @@ fn interactive_play_deals_many_rounds_from_one_shoe() {
     assert!(!stdout.contains("Error"), "{stdout}");
     assert!(stdout.ends_with("Thanks for playing!\n"));
 }
+
+#[test]
+fn hint_prints_the_basic_strategy_move_as_a_command() {
+    // Follow the hint through a few seeded rounds: each one must be a command
+    // that applies to the saved game.
+    for seed in ["1", "2", "3", "4", "5", "6"] {
+        let mut state = bj().args(["new", "--seed", seed]).output().unwrap().stdout;
+        for _ in 0..12 {
+            let hint = pipe(&["hint"], &state);
+            assert!(hint.status.success(), "{hint:?}");
+            let command = String::from_utf8(hint.stdout).unwrap();
+            let args: Vec<&str> = command.split_whitespace().collect();
+            assert!(!args.is_empty());
+            let next = pipe(&args, &state);
+            assert!(next.status.success(), "{command}: {next:?}");
+            state = next.stdout;
+            if args == ["deal"] {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn hint_rejects_a_damaged_save() {
+    let output = pipe(&["hint"], b"{}");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed to parse game state"));
+}
+
+#[test]
+fn question_mark_gives_a_hint_during_play() {
+    let output = pipe(&["--no-color", "play", "--seed", "1"], b"?\nq\n");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("Hint: basic strategy says "), "{stdout}");
+    assert!(stdout.contains("?=hint"), "{stdout}");
+    assert!(!stdout.contains("Invalid command"), "{stdout}");
+}
+
+#[test]
+fn a_save_with_rules_a_config_file_would_reject_is_refused() {
+    let new_game = bj().args(["new", "--seed", "9"]).output().unwrap();
+    let state: serde_json::Value = serde_json::from_slice(&new_game.stdout).unwrap();
+    for (field, value) in [
+        ("max_splits", serde_json::json!(50)),
+        ("blackjack_pays", serde_json::json!(-1.5)),
+        ("num_decks", serde_json::json!(0)),
+        ("reshuffle_threshold", serde_json::json!(0.0)),
+    ] {
+        let mut edited = state.clone();
+        edited["config"][field] = value;
+        let output = pipe(&["stand"], edited.to_string().as_bytes());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{field}");
+        assert!(stderr.contains("Saved game rules"), "{field}: {stderr}");
+
+        let output = pipe(&["hint"], edited.to_string().as_bytes());
+        assert!(!output.status.success(), "hint with {field}");
+    }
+    // The untouched save still plays.
+    assert!(pipe(&["stand"], state.to_string().as_bytes())
+        .status
+        .success());
+}

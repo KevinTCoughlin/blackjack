@@ -22,7 +22,7 @@ use crate::output::{format_game_state, OutputFormat};
 use crate::strategy::{decide_action_with_rng, Strategy as PlayStrategy};
 
 /// Chips staked on each hand.
-const BET: f64 = 10.0;
+pub(crate) const BET: f64 = 10.0;
 
 fn rank_strategy() -> impl Strategy<Value = Rank> {
     (0usize..13).prop_map(|index| Rank::all()[index])
@@ -32,7 +32,7 @@ fn card_strategy() -> impl Strategy<Value = Card> {
     (rank_strategy(), 0usize..4).prop_map(|(rank, suit)| Card::new(rank, Suit::all()[suit]))
 }
 
-fn config_strategy() -> impl Strategy<Value = GameConfig> {
+pub(crate) fn config_strategy() -> impl Strategy<Value = GameConfig> {
     (
         1u8..=8,
         any::<u16>(),
@@ -96,7 +96,7 @@ fn all_totals(cards: &[Card]) -> Vec<u32> {
 }
 
 /// The best total: the highest that does not bust, or else the lowest.
-fn best_total(cards: &[Card]) -> u32 {
+pub(crate) fn best_total(cards: &[Card]) -> u32 {
     let totals = all_totals(cards);
     totals
         .iter()
@@ -107,7 +107,7 @@ fn best_total(cards: &[Card]) -> u32 {
 }
 
 /// A hand is soft when an ace can count as 11 without busting.
-fn soft(cards: &[Card]) -> bool {
+pub(crate) fn soft(cards: &[Card]) -> bool {
     let hard: u32 = cards
         .iter()
         .map(|card| match card.rank {
@@ -123,12 +123,12 @@ fn dealer_should_hit(cards: &[Card], stands_soft_17: bool) -> bool {
     total < 17 || (total == 17 && soft(cards) && !stands_soft_17)
 }
 
-fn natural(hand: &Hand) -> bool {
+pub(crate) fn natural(hand: &Hand) -> bool {
     hand.len() == 2 && best_total(hand.cards()) == 21 && !hand.is_split()
 }
 
 /// What a finished hand settles as, and the chips it returns from its stake.
-fn settle(game: &GameState, hand: &Hand) -> (Outcome, f64) {
+pub(crate) fn settle(game: &GameState, hand: &Hand) -> (Outcome, f64) {
     let config = &game.config;
     let stake = if hand.is_doubled() { 2.0 * BET } else { BET };
     let dealer = game.dealer_hand.cards();
@@ -234,7 +234,7 @@ fn play_round(
 /// bankroll when it is bet and each settlement returns what the oracle says.
 /// What the player is up or down must equal the payouts the game reports,
 /// times the bet. Returns the player's net chips for the round.
-fn check_ledger(game: &GameState) -> Result<f64, TestCaseError> {
+pub(crate) fn check_ledger(game: &GameState) -> Result<f64, TestCaseError> {
     prop_assert!(game.is_finished());
     let start = 1_000.0;
     let mut bankroll = start;
@@ -276,7 +276,7 @@ fn check_ledger(game: &GameState) -> Result<f64, TestCaseError> {
 
 /// The dealer drew only on totals the house rules hit, and played out whenever
 /// a hand still needed beating.
-fn check_dealer(game: &GameState) -> Result<(), TestCaseError> {
+pub(crate) fn check_dealer(game: &GameState) -> Result<(), TestCaseError> {
     let dealer = game.dealer_hand.cards();
     let stands = game.config.dealer_stands_soft_17;
     for drawn in 3..=dealer.len() {
@@ -311,7 +311,7 @@ fn multiset(cards: &[Card]) -> HashMap<Card, usize> {
 
 /// The shoe always holds `num_decks` full decks, and the cards on the table
 /// are among the cards dealt from it.
-fn check_cards(game: &GameState) -> Result<(), TestCaseError> {
+pub(crate) fn check_cards(game: &GameState) -> Result<(), TestCaseError> {
     let decks = usize::from(game.config.num_decks);
     let shoe = multiset(game.deck.all_cards());
     prop_assert_eq!(game.deck.total(), 52 * decks);
@@ -341,7 +341,7 @@ fn check_cards(game: &GameState) -> Result<(), TestCaseError> {
 }
 
 /// What the table offers at each decision, from the written rules.
-fn check_table_rules(game: &GameState) -> Result<(), TestCaseError> {
+pub(crate) fn check_table_rules(game: &GameState) -> Result<(), TestCaseError> {
     let config = &game.config;
     let actions = game.available_actions();
     match game.phase {
@@ -405,7 +405,7 @@ fn check_table_rules(game: &GameState) -> Result<(), TestCaseError> {
 
 /// Straight after the deal: two cards each, and the round only goes on when
 /// nobody has a blackjack that ends it.
-fn check_after_deal(game: &GameState) -> Result<(), TestCaseError> {
+pub(crate) fn check_after_deal(game: &GameState) -> Result<(), TestCaseError> {
     let config = &game.config;
     prop_assert_eq!(game.player_hands.len(), 1);
     prop_assert_eq!(game.player_hands[0].len(), 2);
@@ -430,7 +430,7 @@ fn check_after_deal(game: &GameState) -> Result<(), TestCaseError> {
 
 /// The shape of every settled hand: a double took one card, a surrender kept
 /// two, and a split ace with no hits took exactly one.
-fn check_finished_hands(game: &GameState) -> Result<(), TestCaseError> {
+pub(crate) fn check_finished_hands(game: &GameState) -> Result<(), TestCaseError> {
     prop_assert_eq!(game.outcomes.len(), game.player_hands.len());
     for hand in &game.player_hands {
         if hand.is_doubled() {

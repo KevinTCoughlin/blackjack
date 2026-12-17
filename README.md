@@ -13,6 +13,7 @@ A Unix-philosophy blackjack game with a stateless CLI.
 - **Configurable rules** - Vegas strip defaults, customizable via TOML
 - **Colored output** - Red/black suits, colored outcomes (disable with `--no-color`)
 - **Demo mode** - Automated play with basic strategy for testing/demos
+- **Hints** - Ask what basic strategy would play: `?` in `bj play`, or `bj hint` for a saved game
 - **Library + CLI** - Use as a Rust library or standalone CLI
 
 ## Installation
@@ -40,7 +41,11 @@ cargo install --path .
 bj play
 ```
 
-Controls: `h`=hit, `s`=stand, `d`=double, `p`=split, `u`=surrender, `q`=quit
+Controls: `h`=hit, `s`=stand, `d`=double, `p`=split, `u`=surrender,
+`y`/`n`=take or decline insurance, `?`=hint, `q`=quit
+
+`?` shows what basic strategy would play, for example
+`Hint: basic strategy says stand (s)`.
 
 Every round in a session is dealt from one shoe, which is reshuffled once it
 falls to `reshuffle_threshold`.
@@ -61,6 +66,10 @@ bj new | bj stand | bj deal | bj stand
 bj new > game.json
 bj hit < game.json > game.next.json && mv game.next.json game.json
 bj stand < game.json
+
+# Ask basic strategy for the next move; it prints the bj command to run
+bj hint < game.json                     # e.g. "double"
+bj $(bj hint < game.json) < game.json   # play the hint
 ```
 
 ### Demo Mode
@@ -107,6 +116,7 @@ bj new -f pretty
 | `bj split` | Split a pair |
 | `bj surrender` | Surrender (forfeit half bet) |
 | `bj insurance` | Accept/decline insurance |
+| `bj hint` | Print the basic strategy move for the game on stdin |
 | `bj play` | Interactive play mode |
 | `bj demo` | Automated play with basic strategy |
 | `bj rules` | Display current rules |
@@ -210,9 +220,14 @@ cargo test                          # unit, property and CLI tests
 PROPTEST_CASES=100000 cargo test --release --lib rules_proptest
 ```
 
-`fuzz/` has two [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets
-(nightly): `state_json` feeds saved game state to the stateless commands, and
-`config_toml` loads rules files and plays a round with them.
+`fuzz/` has four [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) targets
+(nightly):
+
+- `state_json` feeds saved game state to the stateless commands and `bj hint`;
+- `config_toml` loads rules files and plays a round with them;
+- `replay` plays a seeded game over many rounds three times, once through JSON
+  between moves, and checks the tables match;
+- `play_input` types lines at `bj play` and checks every offered command applies.
 
 ```bash
 cd fuzz && cargo +nightly fuzz run -O state_json -- -max_total_time=300

@@ -188,7 +188,7 @@ impl GameState {
 
     /// Applies an action to the game state.
     pub fn apply(&mut self, action: Action) -> Result<(), GameError> {
-        self.validate_state()?;
+        self.validate()?;
 
         // Under early surrender the dealer checks for blackjack only once the player
         // has passed on surrendering. Any other valid first choice comes after that
@@ -337,8 +337,9 @@ impl GameState {
 
     /// Deals initial cards.
     fn deal(&mut self) -> Result<(), GameError> {
-        // Check if deck needs reshuffling
-        if self.deck.needs_reshuffle() {
+        // Reshuffle at the threshold, and whenever the shoe cannot deal a
+        // round, as a save edited to a threshold of 0 would leave it.
+        if self.deck.needs_reshuffle() || self.deck.remaining() < 4 {
             self.deck.reshuffle();
         }
         if self.deck.remaining() < 4 {
@@ -694,7 +695,9 @@ impl GameState {
         }
     }
 
-    fn validate_state(&self) -> Result<(), GameError> {
+    /// Checks that the phase fits the hands on the table, as a saved game
+    /// must before an action is applied to it.
+    pub fn validate(&self) -> Result<(), GameError> {
         match self.phase {
             GamePhase::Betting | GamePhase::Finished => Ok(()),
             GamePhase::Insurance => {
@@ -1308,6 +1311,23 @@ mod tests {
             finish_round(&mut game);
         }
         assert!(reshuffles >= 5, "only {reshuffles} reshuffles in 60 rounds");
+    }
+
+    #[test]
+    fn test_a_shoe_too_short_for_a_round_reshuffles_at_the_deal() {
+        // A save whose shoe threshold was edited to 0 deals down to the last
+        // cards. With fewer than four left the deal reshuffles instead of
+        // failing every round from then on.
+        let mut game = GameState::with_seed(GameConfig::default(), 5);
+        let mut deck = serde_json::to_value(&game.deck).unwrap();
+        deck["reshuffle_threshold"] = serde_json::json!(0.0);
+        deck["dealt"] = serde_json::json!(game.deck.total() - 2);
+        game.deck = serde_json::from_value(deck).unwrap();
+        assert!(!game.deck.needs_reshuffle());
+
+        game.apply(Action::Deal).unwrap();
+
+        assert_eq!(game.deck.remaining(), game.deck.total() - 4);
     }
 
     #[test]

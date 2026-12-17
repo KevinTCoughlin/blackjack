@@ -166,6 +166,20 @@ impl Deck {
         &self.cards
     }
 
+    /// Stacks the undealt part of the shoe so the next cards drawn have these
+    /// ranks, in order, taking the first card of each rank still in the shoe.
+    /// A rank the shoe has run out of is skipped. The shoe keeps every card.
+    #[cfg(test)]
+    pub(crate) fn stack(&mut self, ranks: &[Rank]) {
+        let mut next = self.dealt.min(self.cards.len());
+        for rank in ranks {
+            if let Some(offset) = self.cards[next..].iter().position(|c| c.rank == *rank) {
+                self.cards[next..].swap(0, offset);
+                next += 1;
+            }
+        }
+    }
+
     /// Returns the total number of cards in the deck.
     pub fn total(&self) -> usize {
         self.cards.len()

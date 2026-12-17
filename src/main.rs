@@ -12,8 +12,9 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use blackjack::{
-    decide_action, decide_action_with_rng, format_game_state, set_color_enabled, Action,
-    GameConfig, GameState, HandOutcome, Outcome, OutputFormat, Strategy,
+    decide_action, decide_action_with_rng, format_game_state, hint, parse_play_command,
+    set_color_enabled, Action, GameConfig, GameState, HandOutcome, Outcome, OutputFormat,
+    PlayCommand, Strategy, PLAY_CONTROLS,
 };
 
 #[derive(Parser)]
@@ -100,6 +101,9 @@ enum Commands {
         format: String,
     },
 
+    /// Print the basic strategy move for the game on stdin, as a bj command
+    Hint,
+
     /// Interactive play mode
     Play {
         /// Path to custom configuration file (TOML)
@@ -167,6 +171,7 @@ fn main() {
         Commands::Split { format } => cmd_action(Action::Split, &format),
         Commands::Surrender { format } => cmd_action(Action::Surrender, &format),
         Commands::Insurance { accept, format } => cmd_action(Action::Insurance(accept), &format),
+        Commands::Hint => cmd_hint(),
         Commands::Play { config, seed } => cmd_play(config.as_deref(), seed),
         Commands::Demo {
             count,
@@ -212,10 +217,8 @@ fn cmd_new(format: &str, config_path: Option<&str>, seed: Option<u64>) -> Result
     Ok(())
 }
 
-fn cmd_action(action: Action, format: &str) -> Result<(), String> {
-    let format = parse_format(format)?;
-
-    // Read state from stdin
+/// Reads a saved game from stdin.
+fn read_state() -> Result<GameState, String> {
     let mut input = String::new();
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
@@ -223,13 +226,66 @@ fn cmd_action(action: Action, format: &str) -> Result<(), String> {
         input.push('\n');
     }
 
-    let mut state: GameState = serde_json::from_str(&input)
+    let state: GameState = serde_json::from_str(&input)
         .map_err(|e| format!("Failed to parse game state from stdin: {}", e))?;
+    // The rules travel with the game. Hold them to the limits a --config file
+    // must meet, so an edited save cannot play 20 split hands or pay a
+    // blackjack less than nothing.
+    state
+        .config
+        .validate()
+        .map_err(|e| format!("Saved game rules: {e}"))?;
+    Ok(state)
+}
+
+fn cmd_action(action: Action, format: &str) -> Result<(), String> {
+    let format = parse_format(format)?;
+    let mut state = read_state()?;
 
     // Apply the action
     state.apply(action).map_err(|e| e.to_string())?;
 
     println!("{}", format_game_state(&state, format));
+    Ok(())
+}
+
+/// The `bj` command that plays an action.
+fn command_for(action: &Action) -> &'static str {
+    match action {
+        Action::Deal => "deal",
+        Action::Hit => "hit",
+        Action::Stand => "stand",
+        Action::Double => "double",
+        Action::Split => "split",
+        Action::Surrender => "surrender",
+        Action::Insurance(true) => "insurance --accept",
+        Action::Insurance(false) => "insurance",
+    }
+}
+
+/// A hint at `bj play`: the move, and the key that plays it.
+fn play_hint(action: &Action) -> &'static str {
+    match action {
+        Action::Deal => "deal again (Enter)",
+        Action::Hit => "hit (h)",
+        Action::Stand => "stand (s)",
+        Action::Double => "double (d)",
+        Action::Split => "split (p)",
+        Action::Surrender => "surrender (u)",
+        Action::Insurance(true) => "take insurance (y)",
+        Action::Insurance(false) => "no insurance (n)",
+    }
+}
+
+fn cmd_hint() -> Result<(), String> {
+    let state = read_state()?;
+    let action = hint(&state).ok_or_else(|| {
+        state
+            .validate()
+            .err()
+            .map_or("No move to make".to_string(), |e| e.to_string())
+    })?;
+    println!("{}", command_for(&action));
     Ok(())
 }
 
@@ -242,7 +298,7 @@ fn cmd_play(config_path: Option<&str>, seed: Option<u64>) -> Result<(), String> 
     };
 
     println!("Welcome to Blackjack!");
-    println!("Commands: h=hit, s=stand, d=double, p=split, u=surrender, n=new, q=quit");
+    println!("Commands: {PLAY_CONTROLS}");
     println!();
 
     // Initial deal
@@ -288,38 +344,27 @@ fn cmd_play(config_path: Option<&str>, seed: Option<u64>) -> Result<(), String> 
             break;
         }
 
-        let action = match input.trim().to_lowercase().as_str() {
-            "h" | "hit" => Some(Action::Hit),
-            "s" | "stand" => Some(Action::Stand),
-            "d" | "double" => Some(Action::Double),
-            "p" | "split" => Some(Action::Split),
-            "u" | "surrender" => Some(Action::Surrender),
-            "y" | "yes" if actions.contains(&Action::Insurance(true)) => {
-                Some(Action::Insurance(true))
+        let action = match parse_play_command(&input, &actions) {
+            PlayCommand::Act(action) => action,
+            PlayCommand::Hint => {
+                if let Some(action) = hint(&state) {
+                    println!("Hint: basic strategy says {}", play_hint(&action));
+                }
+                continue;
             }
-            "n" | "no" if actions.contains(&Action::Insurance(false)) => {
-                Some(Action::Insurance(false))
-            }
-            "q" | "quit" => break,
-            "" if actions.contains(&Action::Deal) => Some(Action::Deal),
-            _ => {
-                println!("Invalid command. Try: h, s, d, p, u, y, n, q");
+            PlayCommand::Quit => break,
+            PlayCommand::Unknown => {
+                println!("Invalid command. Try: {PLAY_CONTROLS}");
                 continue;
             }
         };
 
-        if let Some(action) = action {
-            if actions.contains(&action)
-                || matches!(action, Action::Insurance(_))
-                    && (actions.contains(&Action::Insurance(true))
-                        || actions.contains(&Action::Insurance(false)))
-            {
-                if let Err(e) = state.apply(action) {
-                    println!("Error: {}", e);
-                }
-            } else {
-                println!("Action not available");
+        if actions.contains(&action) {
+            if let Err(e) = state.apply(action) {
+                println!("Error: {}", e);
             }
+        } else {
+            println!("Action not available");
         }
     }
 
