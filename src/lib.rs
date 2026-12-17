@@ -39,6 +39,7 @@ pub mod config;
 pub mod deck;
 pub mod game;
 pub mod hand;
+pub mod input;
 pub mod output;
 pub mod strategy;
 
@@ -46,6 +47,8 @@ pub mod strategy;
 mod game_proptest;
 #[cfg(test)]
 mod rules_proptest;
+#[cfg(test)]
+mod stacked_proptest;
 
 // Re-export commonly used types
 pub use card::{Card, Rank, Suit};
@@ -53,5 +56,6 @@ pub use config::{ConfigError, DoubleRule, GameConfig, SurrenderType};
 pub use deck::Deck;
 pub use game::{Action, GameError, GamePhase, GameState, HandOutcome, Outcome};
 pub use hand::Hand;
+pub use input::{parse_play_command, PlayCommand, PLAY_CONTROLS};
 pub use output::{format_game_state, is_color_enabled, set_color_enabled, OutputFormat};
-pub use strategy::{decide_action, decide_action_with_rng, Strategy};
+pub use strategy::{decide_action, decide_action_with_rng, hint, Strategy};

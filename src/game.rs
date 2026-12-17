@@ -188,7 +188,7 @@ impl GameState {
 
     /// Applies an action to the game state.
     pub fn apply(&mut self, action: Action) -> Result<(), GameError> {
-        self.validate_state()?;
+        self.validate()?;
 
         // Under early surrender the dealer checks for blackjack only once the player
         // has passed on surrendering. Any other valid first choice comes after that
@@ -694,7 +694,9 @@ impl GameState {
         }
     }
 
-    fn validate_state(&self) -> Result<(), GameError> {
+    /// Checks that the phase fits the hands on the table, as a saved game
+    /// must before an action is applied to it.
+    pub fn validate(&self) -> Result<(), GameError> {
         match self.phase {
             GamePhase::Betting | GamePhase::Finished => Ok(()),
             GamePhase::Insurance => {

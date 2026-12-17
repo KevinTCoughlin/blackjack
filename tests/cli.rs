@@ -186,3 +186,42 @@ fn interactive_play_deals_many_rounds_from_one_shoe() {
     assert!(!stdout.contains("Error"), "{stdout}");
     assert!(stdout.ends_with("Thanks for playing!\n"));
 }
+
+#[test]
+fn hint_prints_the_basic_strategy_move_as_a_command() {
+    // Follow the hint through a few seeded rounds: each one must be a command
+    // that applies to the saved game.
+    for seed in ["1", "2", "3", "4", "5", "6"] {
+        let mut state = bj().args(["new", "--seed", seed]).output().unwrap().stdout;
+        for _ in 0..12 {
+            let hint = pipe(&["hint"], &state);
+            assert!(hint.status.success(), "{hint:?}");
+            let command = String::from_utf8(hint.stdout).unwrap();
+            let args: Vec<&str> = command.split_whitespace().collect();
+            assert!(!args.is_empty());
+            let next = pipe(&args, &state);
+            assert!(next.status.success(), "{command}: {next:?}");
+            state = next.stdout;
+            if args == ["deal"] {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn hint_rejects_a_damaged_save() {
+    let output = pipe(&["hint"], b"{}");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Failed to parse game state"));
+}
+
+#[test]
+fn question_mark_gives_a_hint_during_play() {
+    let output = pipe(&["--no-color", "play", "--seed", "1"], b"?\nq\n");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("Hint: basic strategy says "), "{stdout}");
+    assert!(stdout.contains("?=hint"), "{stdout}");
+    assert!(!stdout.contains("Invalid command"), "{stdout}");
+}

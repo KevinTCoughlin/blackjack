@@ -55,6 +55,23 @@ pub fn decide_action_with_rng<R: rand::Rng + ?Sized>(
     }
 }
 
+/// What basic strategy plays next: the hint `bj play` gives for `?` and
+/// `bj hint` prints. After a settled round the next move is a deal. Returns
+/// `None` for a game no action can be applied to, such as a damaged save.
+pub fn hint(state: &GameState) -> Option<Action> {
+    if state.is_finished() {
+        return Some(Action::Deal);
+    }
+    if state.validate().is_err() {
+        return None;
+    }
+    let actions = state.available_actions();
+    if actions.is_empty() {
+        return None;
+    }
+    basic_strategy_action(state, &actions)
+}
+
 /// Implements basic strategy.
 fn basic_strategy_action(state: &GameState, actions: &[Action]) -> Option<Action> {
     // Handle insurance - always decline (basic strategy)
@@ -321,6 +338,46 @@ mod tests {
                 "soft 18 (A,2,5) vs {upcard:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_hint_follows_basic_strategy_and_deals_after_a_round() {
+        use crate::card::{Card, Suit};
+        use crate::game::GamePhase;
+        use crate::hand::Hand;
+
+        let mut state = GameState::with_seed(GameConfig::default(), 1);
+        assert_eq!(hint(&state), Some(Action::Deal));
+        let mut hand = Hand::new();
+        hand.add_card(Card::new(Rank::Ten, Suit::Spades));
+        hand.add_card(Card::new(Rank::Six, Suit::Clubs));
+        state.player_hands = vec![hand];
+        state.dealer_hand = Hand::new();
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Nine, Suit::Hearts));
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Ten, Suit::Hearts));
+        state.phase = GamePhase::PlayerTurn { hand_index: 0 };
+        // Hard 16 against a 10 hits.
+        assert_eq!(hint(&state), Some(Action::Hit));
+
+        state.apply(Action::Stand).unwrap();
+        assert!(state.is_finished());
+        assert_eq!(hint(&state), Some(Action::Deal));
+    }
+
+    #[test]
+    fn test_hint_on_a_damaged_save_is_none() {
+        use crate::game::GamePhase;
+
+        // A player turn with no dealer cards: there is no upcard to play against.
+        let mut state = GameState::with_seed(GameConfig::default(), 1);
+        state.apply(Action::Deal).unwrap();
+        state.dealer_hand = crate::hand::Hand::new();
+        state.phase = GamePhase::PlayerTurn { hand_index: 0 };
+        assert_eq!(hint(&state), None);
     }
 
     #[test]
