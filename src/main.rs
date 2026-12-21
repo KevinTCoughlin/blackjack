@@ -308,35 +308,14 @@ fn cmd_play(config_path: Option<&str>, seed: Option<u64>) -> Result<(), String> 
         // Show current state
         println!("{}", format_game_state(&state, OutputFormat::Pretty));
 
+        let actions = state.available_actions();
         if state.is_finished() {
             print!("Play again? (Y/n): ");
-            io::stdout().flush().ok();
-
-            let mut input = String::new();
-            // End of input (Ctrl-D, or a closed pipe) quits rather than dealing
-            // again forever.
-            if !matches!(io::stdin().read_line(&mut input), Ok(read) if read > 0) {
-                break;
-            }
-
-            let response = input.trim().to_lowercase();
-            // Default to yes - only quit on explicit 'n'
-            if response == "n" || response == "no" || response == "q" {
-                break;
-            } else {
-                // The next round comes from the same shoe, which reshuffles
-                // when it falls to the configured threshold.
-                state.apply(Action::Deal).map_err(|e| e.to_string())?;
-                continue;
-            }
-        }
-
-        let actions = state.available_actions();
-        if actions.is_empty() {
+        } else if actions.is_empty() {
             continue;
+        } else {
+            print!("> ");
         }
-
-        print!("> ");
         io::stdout().flush().ok();
 
         let mut input = String::new();
@@ -345,7 +324,6 @@ fn cmd_play(config_path: Option<&str>, seed: Option<u64>) -> Result<(), String> 
         }
 
         let action = match parse_play_command(&input, &actions) {
-            PlayCommand::Act(action) => action,
             PlayCommand::Hint => {
                 if let Some(action) = hint(&state) {
                     println!("Hint: basic strategy says {}", play_hint(&action));
@@ -353,6 +331,15 @@ fn cmd_play(config_path: Option<&str>, seed: Option<u64>) -> Result<(), String> 
                 continue;
             }
             PlayCommand::Quit => break,
+            // Handle hints and quit before defaulting to another round.
+            _ if state.is_finished() => {
+                if matches!(input.trim().to_lowercase().as_str(), "n" | "no") {
+                    break;
+                }
+                state.apply(Action::Deal).map_err(|e| e.to_string())?;
+                continue;
+            }
+            PlayCommand::Act(action) => action,
             PlayCommand::Unknown => {
                 println!("Invalid command. Try: {PLAY_CONTROLS}");
                 continue;

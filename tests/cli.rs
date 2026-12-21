@@ -251,3 +251,15 @@ fn a_save_with_rules_a_config_file_would_reject_is_refused() {
         .status
         .success());
 }
+
+#[test]
+fn hint_after_standing_leaves_the_round_settled() {
+    let output = pipe(&["--no-color", "play", "--seed", "1"], b"s\n?\nq\n");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stdout.contains("Hint: basic strategy says deal again (Enter)"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("Play again?").count(), 2);
+}
