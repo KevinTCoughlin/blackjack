@@ -66,15 +66,19 @@ pub fn hint(state: &GameState) -> Option<Action> {
         return None;
     }
     let actions = state.available_actions();
-    // A hand edited into a save can be one the chart never meets, such as a
-    // split ace on 16 that takes no hits. Standing is offered on every turn.
     basic_strategy_action(state, &actions)
-        .filter(|action| actions.contains(action))
-        .or_else(|| actions.contains(&Action::Stand).then_some(Action::Stand))
 }
 
 /// Implements basic strategy.
 fn basic_strategy_action(state: &GameState, actions: &[Action]) -> Option<Action> {
+    // A hand edited into a save can be one the chart never meets, such as a
+    // split ace on 16 that takes no hits. Standing is offered on every turn.
+    chart_action(state, actions)
+        .filter(|action| actions.contains(action))
+        .or_else(|| actions.contains(&Action::Stand).then_some(Action::Stand))
+}
+
+fn chart_action(state: &GameState, actions: &[Action]) -> Option<Action> {
     // Handle insurance - always decline (basic strategy)
     if actions.contains(&Action::Insurance(false)) {
         return Some(Action::Insurance(false));
@@ -389,6 +393,7 @@ mod tests {
             .add_card(Card::new(Rank::Ten, Suit::Hearts));
         state.phase = GamePhase::PlayerTurn { hand_index: 0 };
         assert_eq!(state.available_actions(), vec![Action::Stand]);
+        assert_eq!(decide_action(&state, Strategy::Basic), Some(Action::Stand));
         assert_eq!(hint(&state), Some(Action::Stand));
     }
 
