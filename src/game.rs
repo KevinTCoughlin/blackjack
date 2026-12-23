@@ -224,15 +224,16 @@ impl GameState {
     /// ends with the round. [`Action::Deal`] is still accepted then and deals
     /// the next round.
     pub fn available_actions(&self) -> Vec<Action> {
+        if self.validate().is_err() {
+            return vec![];
+        }
         match &self.phase {
             GamePhase::Betting => vec![Action::Deal],
 
             GamePhase::Insurance => vec![Action::Insurance(true), Action::Insurance(false)],
 
             GamePhase::PlayerTurn { hand_index } => {
-                let Some(hand) = self.player_hands.get(*hand_index) else {
-                    return vec![];
-                };
+                let hand = &self.player_hands[*hand_index];
                 let mut actions = vec![Action::Hit, Action::Stand];
 
                 // Check if double is allowed
@@ -702,22 +703,41 @@ impl GameState {
         match self.phase {
             GamePhase::Betting | GamePhase::Finished => Ok(()),
             GamePhase::Insurance => {
-                if self.player_hands.len() == 1 && self.dealer_hand.len() == 2 {
+                if self.config.allow_insurance
+                    && self.player_hands.len() == 1
+                    && self.player_hands[0].len() == 2
+                    && self.dealer_hand.len() == 2
+                    && self.dealer_upcard().rank == Rank::Ace
+                {
                     Ok(())
                 } else {
                     Err(GameError::InvalidState(
-                        "insurance requires one player hand and two dealer cards".to_string(),
+                        "insurance requires insurance enabled, one two-card player hand, and a dealer Ace upcard".to_string(),
                     ))
                 }
             }
             GamePhase::PlayerTurn { hand_index } => {
-                if hand_index < self.player_hands.len() && self.dealer_hand.len() >= 2 {
-                    Ok(())
-                } else {
-                    Err(GameError::InvalidState(format!(
+                let Some(hand) = self.player_hands.get(hand_index) else {
+                    return Err(GameError::InvalidState(format!(
                         "player hand index {hand_index} is out of bounds"
-                    )))
+                    )));
+                };
+                if self.dealer_hand.len() < 2 {
+                    return Err(GameError::InvalidState(
+                        "player turn requires at least two dealer cards".to_string(),
+                    ));
                 }
+                if hand.len() < 2 {
+                    return Err(GameError::InvalidState(format!(
+                        "player hand {hand_index} requires at least two cards"
+                    )));
+                }
+                if !hand.is_active() || hand.is_doubled() {
+                    return Err(GameError::InvalidState(format!(
+                        "player hand {hand_index} is not active"
+                    )));
+                }
+                Ok(())
             }
             GamePhase::DealerTurn => {
                 if self.dealer_hand.len() >= 2 {
@@ -1390,5 +1410,123 @@ mod tests {
         if live {
             assert!(game.dealer_hand.value() >= 17, "{:?}", game.dealer_hand);
         }
+    }
+
+    #[test]
+    fn test_validate_and_available_actions_reject_inactive_or_short_player_hands() {
+        // A damaged save whose active PlayerTurn hand is already busted, standing,
+        // surrendered, doubled, or missing cards must be rejected by validate(),
+        // offer no available actions, and never allow mutating actions like Hit.
+        let make_state = |hand: Hand| {
+            let mut game = setup_game();
+            game.player_hands = vec![hand];
+            game.dealer_hand.add_card(card(Rank::Nine, Suit::Hearts));
+            game.dealer_hand.add_card(card(Rank::Ten, Suit::Clubs));
+            game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+            game
+        };
+
+        let mut busted = Hand::new();
+        busted.add_card(card(Rank::Ten, Suit::Spades));
+        busted.add_card(card(Rank::Ten, Suit::Hearts));
+        busted.add_card(card(Rank::Five, Suit::Diamonds));
+
+        let mut standing = Hand::new();
+        standing.add_card(card(Rank::Ten, Suit::Spades));
+        standing.add_card(card(Rank::Six, Suit::Hearts));
+        standing.set_standing();
+
+        let mut surrendered = Hand::new();
+        surrendered.add_card(card(Rank::Ten, Suit::Spades));
+        surrendered.add_card(card(Rank::Six, Suit::Hearts));
+        surrendered.set_surrendered();
+
+        let mut doubled = Hand::new();
+        doubled.add_card(card(Rank::Five, Suit::Spades));
+        doubled.add_card(card(Rank::Six, Suit::Hearts));
+        doubled.set_doubled();
+
+        let mut one_card = Hand::new();
+        one_card.add_card(card(Rank::Ten, Suit::Spades));
+
+        for (label, hand) in [
+            ("busted", busted),
+            ("standing", standing),
+            ("surrendered", surrendered),
+            ("doubled", doubled),
+            ("one_card", one_card),
+        ] {
+            let mut game = make_state(hand);
+            let cards_before = game.player_hands[0].len();
+            assert!(
+                matches!(game.validate(), Err(GameError::InvalidState(_))),
+                "{label}: validate() should reject inactive/short PlayerTurn hand"
+            );
+            assert!(
+                game.available_actions().is_empty(),
+                "{label}: available_actions() should be empty"
+            );
+            assert!(
+                matches!(game.apply(Action::Hit), Err(GameError::InvalidState(_))),
+                "{label}: apply(Hit) should fail with InvalidState"
+            );
+            assert_eq!(
+                game.player_hands[0].len(),
+                cards_before,
+                "{label}: rejected Hit must not mutate the hand"
+            );
+        }
+    }
+
+    #[test]
+    fn test_validate_and_available_actions_reject_invalid_insurance_state() {
+        // Insurance is only valid when enabled, the player has two cards, and
+        // the dealer's upcard is an Ace.
+        let mut non_ace_upcard = setup_game();
+        let mut player = Hand::new();
+        player.add_card(card(Rank::Ten, Suit::Spades));
+        player.add_card(card(Rank::Seven, Suit::Hearts));
+        non_ace_upcard.player_hands = vec![player.clone()];
+        non_ace_upcard
+            .dealer_hand
+            .add_card(card(Rank::Ace, Suit::Clubs));
+        non_ace_upcard
+            .dealer_hand
+            .add_card(card(Rank::Six, Suit::Diamonds));
+        non_ace_upcard.phase = GamePhase::Insurance;
+
+        assert!(matches!(
+            non_ace_upcard.validate(),
+            Err(GameError::InvalidState(_))
+        ));
+        assert!(non_ace_upcard.available_actions().is_empty());
+        assert!(matches!(
+            non_ace_upcard.apply(Action::Insurance(true)),
+            Err(GameError::InvalidState(_))
+        ));
+
+        let mut disabled = GameState::with_seed(
+            GameConfig {
+                allow_insurance: false,
+                ..GameConfig::default()
+            },
+            1,
+        );
+        disabled.player_hands = vec![player];
+        disabled.dealer_hand.add_card(card(Rank::Ten, Suit::Clubs));
+        disabled
+            .dealer_hand
+            .add_card(card(Rank::Ace, Suit::Diamonds));
+        disabled.phase = GamePhase::Insurance;
+
+        assert!(matches!(
+            disabled.validate(),
+            Err(GameError::InvalidState(_))
+        ));
+        assert!(disabled.available_actions().is_empty());
+        assert!(matches!(
+            disabled.apply(Action::Insurance(false)),
+            Err(GameError::InvalidState(_))
+        ));
     }
 }
