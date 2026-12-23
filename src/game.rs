@@ -442,8 +442,9 @@ impl GameState {
     fn check_initial_blackjacks(&mut self) -> Result<(), GameError> {
         // Check for player blackjack
         if self.player_hands[0].is_blackjack() {
-            if !self.config.dealer_peeks {
-                // Need to check dealer blackjack now
+            if self.dealer_has_blackjack.is_none() {
+                // Record whether the dealer also holds blackjack (when dealer
+                // peeking is off, or when early surrender deferred the peek)
                 self.dealer_has_blackjack = Some(self.dealer_hand.is_blackjack());
             }
             self.phase = GamePhase::Finished;
@@ -1121,6 +1122,35 @@ mod tests {
 
         assert_eq!(game.outcomes[0].outcome, Outcome::Surrender);
         assert_eq!(game.outcomes[0].payout, -0.5);
+    }
+
+    #[test]
+    fn test_early_surrender_player_blackjack_records_dealer_blackjack() {
+        // Under early surrender with dealer_peeks enabled, the initial peek is
+        // deferred. When the player is dealt a natural blackjack and the round
+        // settles immediately, dealer_has_blackjack must still be recorded.
+        let rules = GameConfig {
+            allow_insurance: false,
+            ..surrender_rules(SurrenderType::Early, true)
+        };
+
+        let mut push_game = GameState::with_seed(rules.clone(), 1);
+        push_game
+            .deck
+            .stack(&[Rank::Ace, Rank::Ace, Rank::King, Rank::Ten]);
+        push_game.apply(Action::Deal).unwrap();
+        assert!(push_game.is_finished());
+        assert_eq!(push_game.outcomes[0].outcome, Outcome::Push);
+        assert_eq!(push_game.dealer_has_blackjack, Some(true));
+
+        let mut win_game = GameState::with_seed(rules, 1);
+        win_game
+            .deck
+            .stack(&[Rank::Ace, Rank::Five, Rank::King, Rank::Ten]);
+        win_game.apply(Action::Deal).unwrap();
+        assert!(win_game.is_finished());
+        assert_eq!(win_game.outcomes[0].outcome, Outcome::Blackjack);
+        assert_eq!(win_game.dealer_has_blackjack, Some(false));
     }
 
     #[test]
