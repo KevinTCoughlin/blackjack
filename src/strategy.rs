@@ -43,16 +43,24 @@ pub fn decide_action_with_rng<R: rand::Rng + ?Sized>(
     strategy: Strategy,
     rng: &mut R,
 ) -> Option<Action> {
+    if state.validate().is_err() {
+        return None;
+    }
     let actions = state.available_actions();
     if actions.is_empty() {
         return None;
     }
 
-    match strategy {
+    let action = match strategy {
         Strategy::Basic => basic_strategy_action(state, &actions),
         Strategy::Random => random_action(&actions, rng),
         Strategy::NeverBust => never_bust_action(state, &actions),
-    }
+    };
+    // Ensure the strategy only ever returns an offered action (for example, an
+    // edited save with a split ace on soft 16 that cannot hit falls back to Stand).
+    action
+        .filter(|action| actions.contains(action))
+        .or_else(|| actions.contains(&Action::Stand).then_some(Action::Stand))
 }
 
 /// What basic strategy plays next: the hint `bj play` gives for `?` and
@@ -402,6 +410,45 @@ mod tests {
         state.dealer_hand = crate::hand::Hand::new();
         state.phase = GamePhase::PlayerTurn { hand_index: 0 };
         assert_eq!(hint(&state), None);
+    }
+
+    #[test]
+    fn test_decide_action_on_a_damaged_save_is_none() {
+        use crate::game::GamePhase;
+
+        // A player turn with no dealer cards must return None for every strategy
+        // rather than panicking on dealer_upcard() or suggesting an unplayable move.
+        let mut state = GameState::with_seed(GameConfig::default(), 1);
+        state.apply(Action::Deal).unwrap();
+        state.dealer_hand = crate::hand::Hand::new();
+        state.phase = GamePhase::PlayerTurn { hand_index: 0 };
+        for strategy in [Strategy::Basic, Strategy::Random, Strategy::NeverBust] {
+            assert_eq!(decide_action(&state, strategy), None, "{strategy:?}");
+        }
+    }
+
+    #[test]
+    fn test_decide_action_only_returns_legal_actions_on_split_ace_without_hits() {
+        use crate::card::{Card, Suit};
+        use crate::game::GamePhase;
+        use crate::hand::Hand;
+
+        // A split ace on soft 16 that takes no hits only offers Stand; Basic
+        // strategy must fall back to Stand instead of returning an illegal Hit.
+        let mut state = GameState::with_seed(GameConfig::default(), 1);
+        let mut hand = Hand::from_split(Card::new(Rank::Ace, Suit::Spades));
+        hand.add_card(Card::new(Rank::Five, Suit::Clubs));
+        state.player_hands = vec![hand];
+        state.dealer_hand = Hand::new();
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Nine, Suit::Hearts));
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Ten, Suit::Hearts));
+        state.phase = GamePhase::PlayerTurn { hand_index: 0 };
+        assert_eq!(state.available_actions(), vec![Action::Stand]);
+        assert_eq!(decide_action(&state, Strategy::Basic), Some(Action::Stand));
     }
 
     #[test]
