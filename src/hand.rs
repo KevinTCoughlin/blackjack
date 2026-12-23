@@ -48,15 +48,20 @@ impl Hand {
     /// Calculates the best value of the hand.
     /// Aces are counted as 11 unless that would bust, then as 1.
     pub fn value(&self) -> u8 {
-        let mut total = self.cards.iter().fold(0u16, |total, card| {
-            total.saturating_add(u16::from(card.value()))
-        });
-        let mut aces = self.cards.iter().filter(|c| c.rank == Rank::Ace).count();
+        let mut total = 0u16;
+        let mut has_ace = false;
+        for card in &self.cards {
+            if card.rank == Rank::Ace {
+                has_ace = true;
+                total = total.saturating_add(1);
+            } else {
+                total = total.saturating_add(u16::from(card.value()));
+            }
+        }
 
-        // Reduce aces from 11 to 1 as needed to avoid busting
-        while total > 21 && aces > 0 {
-            total -= 10;
-            aces -= 1;
+        // At most one ace can count as 11 without busting
+        if has_ace && total <= 11 {
+            total += 10;
         }
 
         total.min(u16::from(u8::MAX)) as u8
@@ -311,5 +316,28 @@ mod tests {
         assert_eq!(hand.value(), u8::MAX);
         assert!(hand.is_bust());
         assert!(!hand.is_soft());
+    }
+
+    #[test]
+    fn test_large_ace_hand_does_not_underflow_after_saturation() {
+        // 6,552 aces summed as 11 exceeds u16::MAX (65,535). Saturating before
+        // subtracting 10 per ace used to pull the total down to 15 (not bust).
+        let mut aces_only = Hand::new();
+        for _ in 0..6_552 {
+            aces_only.add_card(card(Rank::Ace, Suit::Spades));
+        }
+        assert_eq!(aces_only.value(), u8::MAX);
+        assert!(aces_only.is_bust());
+        assert!(!aces_only.is_soft());
+        assert!(!aces_only.is_active());
+
+        let mut mixed = aces_only;
+        for _ in 0..100 {
+            mixed.add_card(card(Rank::King, Suit::Hearts));
+        }
+        assert_eq!(mixed.value(), u8::MAX);
+        assert!(mixed.is_bust());
+        assert!(!mixed.is_soft());
+        assert!(!mixed.is_active());
     }
 }
