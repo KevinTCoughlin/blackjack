@@ -706,13 +706,17 @@ impl GameState {
                 if self.config.allow_insurance
                     && self.player_hands.len() == 1
                     && self.player_hands[0].len() == 2
+                    && self.player_hands[0].is_active()
+                    && !self.player_hands[0].is_doubled()
+                    && !self.player_hands[0].is_split()
                     && self.dealer_hand.len() == 2
                     && self.dealer_upcard().rank == Rank::Ace
+                    && self.dealer_has_blackjack.is_none()
                 {
                     Ok(())
                 } else {
                     Err(GameError::InvalidState(
-                        "insurance requires insurance enabled, one two-card player hand, and a dealer Ace upcard".to_string(),
+                        "insurance requires insurance enabled, one unplayed two-card player hand, and an unpeeked dealer Ace upcard".to_string(),
                     ))
                 }
             }
@@ -727,10 +731,23 @@ impl GameState {
                         "player turn requires at least two dealer cards".to_string(),
                     ));
                 }
-                if hand.len() < 2 {
-                    return Err(GameError::InvalidState(format!(
-                        "player hand {hand_index} requires at least two cards"
-                    )));
+                if self.dealer_has_blackjack == Some(true) {
+                    return Err(GameError::InvalidState(
+                        "player turn cannot continue after a confirmed dealer blackjack"
+                            .to_string(),
+                    ));
+                }
+                for (index, player_hand) in self.player_hands.iter().enumerate() {
+                    if player_hand.len() < 2 {
+                        return Err(GameError::InvalidState(format!(
+                            "player hand {index} requires at least two cards"
+                        )));
+                    }
+                    if player_hand.is_doubled() && player_hand.is_active() {
+                        return Err(GameError::InvalidState(format!(
+                            "player hand {index} is doubled and cannot remain active"
+                        )));
+                    }
                 }
                 if !hand.is_active() || hand.is_doubled() {
                     return Err(GameError::InvalidState(format!(
@@ -1526,6 +1543,144 @@ mod tests {
         assert!(disabled.available_actions().is_empty());
         assert!(matches!(
             disabled.apply(Action::Insurance(false)),
+            Err(GameError::InvalidState(_))
+        ));
+    }
+
+    #[test]
+    fn test_validate_rejects_insurance_with_played_or_split_player_hand() {
+        // An Insurance save whose player hand is already standing, surrendered,
+        // doubled, or split would otherwise pass validate() and transition via
+        // Insurance(false) into an invalid, permanently stuck PlayerTurn.
+        let make_insurance = |hand: Hand| {
+            let mut game = setup_game();
+            game.player_hands = vec![hand];
+            game.dealer_hand.add_card(card(Rank::Five, Suit::Clubs));
+            game.dealer_hand.add_card(card(Rank::Ace, Suit::Diamonds));
+            game.phase = GamePhase::Insurance;
+            game
+        };
+
+        let mut standing = Hand::new();
+        standing.add_card(card(Rank::Ten, Suit::Spades));
+        standing.add_card(card(Rank::Six, Suit::Hearts));
+        standing.set_standing();
+
+        let mut surrendered = Hand::new();
+        surrendered.add_card(card(Rank::Ten, Suit::Spades));
+        surrendered.add_card(card(Rank::Six, Suit::Hearts));
+        surrendered.set_surrendered();
+
+        let mut doubled = Hand::new();
+        doubled.add_card(card(Rank::Five, Suit::Spades));
+        doubled.add_card(card(Rank::Six, Suit::Hearts));
+        doubled.set_doubled();
+
+        let mut split = Hand::from_split(card(Rank::Ten, Suit::Spades));
+        split.add_card(card(Rank::Six, Suit::Hearts));
+
+        for (label, hand) in [
+            ("standing", standing),
+            ("surrendered", surrendered),
+            ("doubled", doubled),
+            ("split", split),
+        ] {
+            let mut game = make_insurance(hand);
+            assert!(
+                matches!(game.validate(), Err(GameError::InvalidState(_))),
+                "{label}: validate() should reject Insurance with non-initial player hand"
+            );
+            assert!(
+                game.available_actions().is_empty(),
+                "{label}: available_actions() should be empty"
+            );
+            assert!(
+                matches!(
+                    game.apply(Action::Insurance(false)),
+                    Err(GameError::InvalidState(_))
+                ),
+                "{label}: apply(Insurance(false)) should fail with InvalidState"
+            );
+        }
+
+        // Insurance cannot be offered after dealer_has_blackjack is already decided.
+        let mut already_peeked = setup_game();
+        let mut player = Hand::new();
+        player.add_card(card(Rank::Ten, Suit::Spades));
+        player.add_card(card(Rank::Six, Suit::Hearts));
+        already_peeked.player_hands = vec![player];
+        already_peeked
+            .dealer_hand
+            .add_card(card(Rank::Five, Suit::Clubs));
+        already_peeked
+            .dealer_hand
+            .add_card(card(Rank::Ace, Suit::Diamonds));
+        already_peeked.dealer_has_blackjack = Some(false);
+        already_peeked.phase = GamePhase::Insurance;
+        assert!(matches!(
+            already_peeked.validate(),
+            Err(GameError::InvalidState(_))
+        ));
+    }
+
+    #[test]
+    fn test_validate_rejects_invalid_subsequent_hands_and_known_dealer_blackjack() {
+        // If a queued split hand has fewer than two cards or is doubled without
+        // standing, standing on hand 0 would advance into an invalid, stuck turn.
+        let make_two_hand_game = |second_hand: Hand| {
+            let mut game = setup_game();
+            let mut first = Hand::from_split(card(Rank::Eight, Suit::Spades));
+            first.add_card(card(Rank::Ten, Suit::Hearts));
+            game.player_hands = vec![first, second_hand];
+            game.dealer_hand.add_card(card(Rank::Nine, Suit::Clubs));
+            game.dealer_hand.add_card(card(Rank::Seven, Suit::Diamonds));
+            game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+            game
+        };
+
+        let short_second = Hand::from_split(card(Rank::Eight, Suit::Clubs));
+        let mut doubled_active_second = Hand::from_split(card(Rank::Eight, Suit::Clubs));
+        doubled_active_second.add_card(card(Rank::Three, Suit::Diamonds));
+        doubled_active_second.set_doubled();
+
+        for (label, second) in [
+            ("short_second", short_second),
+            ("doubled_active_second", doubled_active_second),
+        ] {
+            let mut game = make_two_hand_game(second);
+            assert!(
+                matches!(game.validate(), Err(GameError::InvalidState(_))),
+                "{label}: validate() should reject malformed subsequent player hand"
+            );
+            assert!(
+                game.available_actions().is_empty(),
+                "{label}: available_actions() should be empty"
+            );
+            assert!(
+                matches!(game.apply(Action::Stand), Err(GameError::InvalidState(_))),
+                "{label}: apply(Stand) should fail with InvalidState"
+            );
+        }
+
+        // PlayerTurn is never valid once a dealer blackjack has already been confirmed.
+        let mut known_bj = setup_game();
+        let mut player = Hand::new();
+        player.add_card(card(Rank::Ten, Suit::Spades));
+        player.add_card(card(Rank::Six, Suit::Hearts));
+        known_bj.player_hands = vec![player];
+        known_bj.dealer_hand.add_card(card(Rank::King, Suit::Clubs));
+        known_bj
+            .dealer_hand
+            .add_card(card(Rank::Ace, Suit::Diamonds));
+        known_bj.dealer_has_blackjack = Some(true);
+        known_bj.phase = GamePhase::PlayerTurn { hand_index: 0 };
+        assert!(matches!(
+            known_bj.validate(),
+            Err(GameError::InvalidState(_))
+        ));
+        assert!(known_bj.available_actions().is_empty());
+        assert!(matches!(
+            known_bj.apply(Action::Stand),
             Err(GameError::InvalidState(_))
         ));
     }
