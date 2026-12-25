@@ -476,14 +476,11 @@ impl GameState {
             && self.player_hands[hand_index].len() >= 5
             && !self.player_hands[hand_index].is_bust();
 
-        if is_charlie {
+        if is_charlie || self.player_hands[hand_index].value() == 21 {
             self.player_hands[hand_index].set_standing();
         }
 
-        if self.player_hands[hand_index].is_bust()
-            || self.player_hands[hand_index].value() == 21
-            || is_charlie
-        {
+        if !self.player_hands[hand_index].is_active() {
             self.advance_to_next_hand(hand_index);
         }
 
@@ -964,6 +961,19 @@ mod tests {
 
         assert!(game.player_hands[0].is_split());
         assert!(game.player_hands[1].is_split());
+    }
+
+    #[test]
+    fn test_hit_to_21_closes_hand() {
+        let mut game = setup_game();
+        game.deck
+            .stack(&[Rank::Six, Rank::Ten, Rank::Five, Rank::Eight, Rank::Ten]);
+        game.apply(Action::Deal).unwrap();
+        game.apply(Action::Hit).unwrap();
+
+        assert_eq!(game.player_hands[0].value(), 21);
+        assert!(game.is_finished());
+        assert!(!game.player_hands[0].is_active());
     }
 
     #[test]
