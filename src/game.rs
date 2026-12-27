@@ -630,9 +630,9 @@ impl GameState {
 
         let dealer_value = self.dealer_hand.value();
         let dealer_bust = self.dealer_hand.is_bust();
-        let dealer_blackjack = self
+        let dealer_blackjack = *self
             .dealer_has_blackjack
-            .unwrap_or(self.dealer_hand.is_blackjack());
+            .get_or_insert_with(|| self.dealer_hand.is_blackjack());
 
         for (i, hand) in self.player_hands.iter_mut().enumerate() {
             // An initial blackjack can end the round before the player acts.
@@ -1224,7 +1224,40 @@ mod tests {
 
             assert_eq!(game.outcomes[0].outcome, outcome, "{surrender_type:?}");
             assert_eq!(game.outcomes[0].payout, payout, "{surrender_type:?}");
+            assert_eq!(game.dealer_has_blackjack, Some(true), "{surrender_type:?}");
         }
+    }
+
+    #[test]
+    fn test_calculate_outcomes_records_dealer_blackjack() {
+        // Early surrender with insurance against a dealer blackjack: insurance
+        // pays out because the dealer has blackjack, so dealer_has_blackjack must
+        // be recorded on the finished state.
+        let mut early = GameState::with_seed(surrender_rules(SurrenderType::Early, true), 1);
+        early
+            .deck
+            .stack(&[Rank::Ten, Rank::King, Rank::Six, Rank::Ace]);
+        early.apply(Action::Deal).unwrap();
+        assert_eq!(early.phase, GamePhase::Insurance);
+        early.apply(Action::Insurance(true)).unwrap();
+        assert_eq!(early.phase, GamePhase::PlayerTurn { hand_index: 0 });
+        early.apply(Action::Surrender).unwrap();
+        assert!(early.is_finished());
+        assert_eq!(early.outcomes[0].outcome, Outcome::Surrender);
+        assert_eq!(early.outcomes[0].payout, 0.5);
+        assert_eq!(early.dealer_has_blackjack, Some(true));
+
+        // With dealer_peeks disabled, a round that resolves without a dealer
+        // blackjack must still record Some(false).
+        let mut no_peek = GameState::with_seed(surrender_rules(SurrenderType::Late, false), 1);
+        no_peek
+            .deck
+            .stack(&[Rank::Ten, Rank::Seven, Rank::Eight, Rank::Ten]);
+        no_peek.apply(Action::Deal).unwrap();
+        no_peek.apply(Action::Stand).unwrap();
+        assert!(no_peek.is_finished());
+        assert_eq!(no_peek.outcomes[0].outcome, Outcome::Win);
+        assert_eq!(no_peek.dealer_has_blackjack, Some(false));
     }
 
     /// A seed whose first deal gives the player a pair of aces and whose split
