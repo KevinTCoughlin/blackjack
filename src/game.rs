@@ -634,7 +634,12 @@ impl GameState {
             .dealer_has_blackjack
             .unwrap_or(self.dealer_hand.is_blackjack());
 
-        for (i, hand) in self.player_hands.iter().enumerate() {
+        for (i, hand) in self.player_hands.iter_mut().enumerate() {
+            // An initial blackjack can end the round before the player acts.
+            if hand.is_active() {
+                hand.set_standing();
+            }
+
             let outcome = if hand.is_surrendered() {
                 // A late surrender counts only after the dealer's blackjack check. A
                 // dealer that did not peek finds its blackjack now, and that takes the
@@ -940,6 +945,7 @@ mod tests {
         assert!(game.is_finished());
         assert_eq!(game.dealer_has_blackjack, Some(true));
         assert_eq!(game.outcomes[0].outcome, Outcome::Lose);
+        assert!(!game.player_hands[0].is_active());
     }
 
     #[test]
