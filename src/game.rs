@@ -332,8 +332,8 @@ impl GameState {
 
         let hand = &self.player_hands[hand_index];
 
-        // Can only surrender on first two cards of first hand
-        hand_index == 0 && hand.len() == 2 && !hand.is_split()
+        // Can only surrender on first two cards of the single initial hand
+        hand_index == 0 && self.player_hands.len() == 1 && hand.len() == 2 && !hand.is_split()
     }
 
     /// Deals initial cards.
@@ -1750,5 +1750,31 @@ mod tests {
             known_bj.apply(Action::Stand),
             Err(GameError::InvalidState(_))
         ));
+    }
+
+    #[test]
+    fn test_surrender_rejected_when_multiple_player_hands_exist() {
+        // Surrender is only allowed on the single initial unsplit hand.
+        // A save with multiple player hands must not allow surrendering hand 0
+        // even if its split flag is false.
+        let mut game = setup_game();
+        let mut first = Hand::new();
+        first.add_card(card(Rank::Ten, Suit::Spades));
+        first.add_card(card(Rank::Six, Suit::Hearts));
+        let mut second = Hand::from_split(card(Rank::Ten, Suit::Clubs));
+        second.add_card(card(Rank::Seven, Suit::Diamonds));
+        game.player_hands = vec![first, second];
+        game.dealer_hand.add_card(card(Rank::Nine, Suit::Clubs));
+        game.dealer_hand.add_card(card(Rank::Ten, Suit::Diamonds));
+        game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+
+        assert!(!game.available_actions().contains(&Action::Surrender));
+        assert!(matches!(
+            game.apply(Action::Surrender),
+            Err(GameError::CannotSurrender(_))
+        ));
+        assert!(!game.player_hands[0].is_surrendered());
+        assert!(game.player_hands[0].is_active());
+        assert_eq!(game.phase, GamePhase::PlayerTurn { hand_index: 0 });
     }
 }
