@@ -706,6 +706,7 @@ impl GameState {
             GamePhase::Betting | GamePhase::Finished => Ok(()),
             GamePhase::Insurance => {
                 if self.config.allow_insurance
+                    && !self.insurance_bet
                     && self.player_hands.len() == 1
                     && self.player_hands[0].len() == 2
                     && self.player_hands[0].is_active()
@@ -718,7 +719,7 @@ impl GameState {
                     Ok(())
                 } else {
                     Err(GameError::InvalidState(
-                        "insurance requires insurance enabled, one unplayed two-card player hand, and an unpeeked dealer Ace upcard".to_string(),
+                        "insurance requires insurance enabled, no existing insurance bet, one unplayed two-card player hand, and an unpeeked dealer Ace upcard".to_string(),
                     ))
                 }
             }
@@ -1542,6 +1543,23 @@ mod tests {
                 "{label}: rejected Hit must not mutate the hand"
             );
         }
+    }
+
+    #[test]
+    fn test_insurance_cannot_be_decided_twice() {
+        let mut game = setup_game();
+        game.deck
+            .stack(&[Rank::Ten, Rank::Five, Rank::Six, Rank::Ace]);
+        game.apply(Action::Deal).unwrap();
+        assert_eq!(game.phase, GamePhase::Insurance);
+        game.insurance_bet = true;
+
+        assert!(matches!(
+            game.apply(Action::Insurance(false)),
+            Err(GameError::InvalidState(_))
+        ));
+        assert!(game.insurance_bet);
+        assert!(game.available_actions().is_empty());
     }
 
     #[test]
