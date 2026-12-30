@@ -746,6 +746,11 @@ impl GameState {
                             .to_string(),
                     ));
                 }
+                if self.player_hands.len() == 1 && self.player_hands[0].is_blackjack() {
+                    return Err(GameError::InvalidState(
+                        "player turn cannot continue with a natural player blackjack".to_string(),
+                    ));
+                }
                 if self.insurance_bet
                     && (!self.config.allow_insurance || self.dealer_upcard().rank != Rank::Ace)
                 {
@@ -1958,5 +1963,49 @@ mod tests {
         // Valid insurance bet (enabled + Ace upcard) remains accepted.
         let valid = make_game(true, Rank::Ace);
         assert!(valid.validate().is_ok());
+    }
+
+    #[test]
+    fn test_validate_rejects_natural_blackjack_during_player_turn() {
+        // A single-hand natural blackjack settles immediately on deal and must
+        // never remain in PlayerTurn (where surrender would be offered).
+        let mut game = setup_game();
+        let mut blackjack = Hand::new();
+        blackjack.add_card(card(Rank::Ace, Suit::Spades));
+        blackjack.add_card(card(Rank::King, Suit::Hearts));
+        game.player_hands = vec![blackjack];
+        game.dealer_hand.add_card(card(Rank::Nine, Suit::Clubs));
+        game.dealer_hand.add_card(card(Rank::Ten, Suit::Diamonds));
+        game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+
+        assert!(matches!(game.validate(), Err(GameError::InvalidState(_))));
+        assert!(game.available_actions().is_empty());
+        assert!(matches!(
+            game.apply(Action::Surrender),
+            Err(GameError::InvalidState(_))
+        ));
+        assert!(matches!(
+            game.apply(Action::Stand),
+            Err(GameError::InvalidState(_))
+        ));
+
+        // A multi-hand two-card 21 without its split flag is not a natural
+        // blackjack and remains playable.
+        let mut multi_hand = setup_game();
+        let mut first = Hand::new();
+        first.add_card(card(Rank::Ace, Suit::Spades));
+        first.add_card(card(Rank::King, Suit::Hearts));
+        let mut second = Hand::from_split(card(Rank::Ace, Suit::Clubs));
+        second.add_card(card(Rank::Six, Suit::Diamonds));
+        multi_hand.player_hands = vec![first, second];
+        multi_hand
+            .dealer_hand
+            .add_card(card(Rank::Nine, Suit::Clubs));
+        multi_hand
+            .dealer_hand
+            .add_card(card(Rank::Ten, Suit::Diamonds));
+        multi_hand.phase = GamePhase::PlayerTurn { hand_index: 0 };
+        assert!(multi_hand.validate().is_ok());
+        assert_eq!(multi_hand.available_actions(), vec![Action::Stand]);
     }
 }
