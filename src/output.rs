@@ -206,7 +206,7 @@ fn format_card_box(card_str: &str) -> String {
 
 /// Formats the status line for a hand.
 fn format_hand_status(state: &GameState, hand_index: usize, hand: &Hand) -> String {
-    if hand.is_blackjack() {
+    if state.player_hands.len() == 1 && hand.is_blackjack() {
         if is_color_enabled() {
             return "BLACKJACK!".green().bold().to_string();
         }
@@ -418,5 +418,30 @@ mod tests {
         assert!(is_color_enabled());
         set_color_enabled(false);
         assert!(!is_color_enabled());
+    }
+
+    #[test]
+    fn test_multi_hand_21_without_split_flag_does_not_display_blackjack() {
+        use crate::card::{Card, Rank, Suit};
+
+        set_color_enabled(false);
+        let mut state = GameState::with_seed(GameConfig::default(), 1);
+        let mut first = Hand::new();
+        first.add_card(Card::new(Rank::Ace, Suit::Spades));
+        first.add_card(Card::new(Rank::King, Suit::Hearts));
+        let mut second = Hand::from_split(Card::new(Rank::Ace, Suit::Clubs));
+        second.add_card(Card::new(Rank::Seven, Suit::Diamonds));
+        state.player_hands = vec![first, second];
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Nine, Suit::Hearts));
+        state
+            .dealer_hand
+            .add_card(Card::new(Rank::Ten, Suit::Hearts));
+        state.phase = GamePhase::PlayerTurn { hand_index: 0 };
+
+        let output = format_game_state(&state, OutputFormat::Pretty);
+        assert!(!output.contains("BLACKJACK!"), "{output}");
+        assert!(output.contains("Value: 21"), "{output}");
     }
 }
