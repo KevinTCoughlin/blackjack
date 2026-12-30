@@ -286,7 +286,8 @@ impl GameState {
         }
 
         // Check if doubling after split is allowed
-        if hand.is_split() && !self.config.allow_double_after_split {
+        if !self.config.allow_double_after_split && (hand.is_split() || self.player_hands.len() > 1)
+        {
             return false;
         }
 
@@ -1749,6 +1750,27 @@ mod tests {
         assert!(matches!(
             known_bj.apply(Action::Stand),
             Err(GameError::InvalidState(_))
+        ));
+    }
+
+    #[test]
+    fn test_double_after_split_with_missing_split_flag() {
+        let mut game = setup_game();
+        game.config.allow_double_after_split = false;
+        let mut first = Hand::new();
+        first.add_card(card(Rank::Five, Suit::Spades));
+        first.add_card(card(Rank::Six, Suit::Hearts));
+        let mut second = Hand::from_split(card(Rank::Five, Suit::Clubs));
+        second.add_card(card(Rank::Seven, Suit::Diamonds));
+        game.player_hands = vec![first, second];
+        game.dealer_hand.add_card(card(Rank::Nine, Suit::Clubs));
+        game.dealer_hand.add_card(card(Rank::Ten, Suit::Diamonds));
+        game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+
+        assert!(!game.available_actions().contains(&Action::Double));
+        assert!(matches!(
+            game.apply(Action::Double),
+            Err(GameError::CannotDouble(_))
         ));
     }
 
