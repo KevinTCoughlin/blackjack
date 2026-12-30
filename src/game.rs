@@ -268,7 +268,7 @@ impl GameState {
     fn is_split_ace_without_hits(&self, hand_index: usize) -> bool {
         let hand = &self.player_hands[hand_index];
         !self.config.allow_hit_split_aces
-            && hand.is_split()
+            && (hand.is_split() || self.player_hands.len() > 1)
             && hand.cards().first().map(|card| card.rank) == Some(Rank::Ace)
     }
 
@@ -314,7 +314,10 @@ impl GameState {
         }
 
         // Check if resplitting aces is allowed
-        if hand.is_split() && hand.cards()[0].rank == Rank::Ace && !self.config.allow_resplit_aces {
+        if (hand.is_split() || self.player_hands.len() > 1)
+            && hand.cards()[0].rank == Rank::Ace
+            && !self.config.allow_resplit_aces
+        {
             return false;
         }
 
@@ -1798,5 +1801,37 @@ mod tests {
         assert!(!game.player_hands[0].is_surrendered());
         assert!(game.player_hands[0].is_active());
         assert_eq!(game.phase, GamePhase::PlayerTurn { hand_index: 0 });
+    }
+
+    #[test]
+    fn test_split_ace_rules_apply_when_missing_split_flag() {
+        // A saved multi-hand game whose first Ace hand lacks its split flag
+        // must still enforce allow_hit_split_aces and allow_resplit_aces.
+        let mut game = setup_game();
+        game.config.allow_hit_split_aces = false;
+        game.config.allow_resplit_aces = false;
+        let mut first = Hand::new();
+        first.add_card(card(Rank::Ace, Suit::Spades));
+        first.add_card(card(Rank::Ace, Suit::Hearts));
+        let mut second = Hand::from_split(card(Rank::Five, Suit::Clubs));
+        second.add_card(card(Rank::Seven, Suit::Diamonds));
+        game.player_hands = vec![first, second];
+        game.dealer_hand.add_card(card(Rank::Nine, Suit::Clubs));
+        game.dealer_hand.add_card(card(Rank::Ten, Suit::Diamonds));
+        game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+
+        assert_eq!(game.available_actions(), vec![Action::Stand]);
+        assert!(matches!(
+            game.apply(Action::Hit),
+            Err(GameError::InvalidAction { .. })
+        ));
+        assert!(matches!(
+            game.apply(Action::Double),
+            Err(GameError::CannotDouble(_))
+        ));
+        assert!(matches!(
+            game.apply(Action::Split),
+            Err(GameError::CannotSplit(_))
+        ));
     }
 }
