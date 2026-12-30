@@ -746,6 +746,12 @@ impl GameState {
                             .to_string(),
                     ));
                 }
+                if self.dealer_has_blackjack == Some(false) && self.dealer_hand.is_blackjack() {
+                    return Err(GameError::InvalidState(
+                        "dealer_has_blackjack cannot be false when the dealer holds a blackjack"
+                            .to_string(),
+                    ));
+                }
                 if self.player_hands.len() == 1 && self.player_hands[0].is_blackjack() {
                     return Err(GameError::InvalidState(
                         "player turn cannot continue with a natural player blackjack".to_string(),
@@ -784,13 +790,18 @@ impl GameState {
                 Ok(())
             }
             GamePhase::DealerTurn => {
-                if self.dealer_hand.len() >= 2 {
-                    Ok(())
-                } else {
-                    Err(GameError::InvalidState(
+                if self.dealer_hand.len() < 2 {
+                    return Err(GameError::InvalidState(
                         "dealer turn requires two dealer cards".to_string(),
-                    ))
+                    ));
                 }
+                if self.dealer_has_blackjack == Some(false) && self.dealer_hand.is_blackjack() {
+                    return Err(GameError::InvalidState(
+                        "dealer_has_blackjack cannot be false when the dealer holds a blackjack"
+                            .to_string(),
+                    ));
+                }
+                Ok(())
             }
         }
     }
@@ -2007,5 +2018,49 @@ mod tests {
         multi_hand.phase = GamePhase::PlayerTurn { hand_index: 0 };
         assert!(multi_hand.validate().is_ok());
         assert_eq!(multi_hand.available_actions(), vec![Action::Stand]);
+    }
+
+    #[test]
+    fn test_validate_rejects_contradictory_dealer_blackjack_flag() {
+        // A saved PlayerTurn or DealerTurn state with dealer_has_blackjack = Some(false)
+        // when the dealer actually holds a blackjack contradicts the cards on the table
+        // and would corrupt settlement (e.g. losing accepted insurance bets or letting a
+        // five-card charlie beat a dealer blackjack).
+        let make_state = |phase: GamePhase, hole: Rank| {
+            let mut game = setup_game();
+            game.config.allow_insurance = true;
+            game.config.five_card_charlie = true;
+            let mut player = Hand::new();
+            player.add_card(card(Rank::Ten, Suit::Spades));
+            player.add_card(card(Rank::Nine, Suit::Hearts));
+            game.player_hands = vec![player];
+            game.dealer_hand.add_card(card(hole, Suit::Clubs));
+            game.dealer_hand.add_card(card(Rank::Ace, Suit::Diamonds));
+            game.insurance_bet = true;
+            game.dealer_has_blackjack = Some(false);
+            game.phase = phase;
+            game
+        };
+
+        let mut player_turn = make_state(GamePhase::PlayerTurn { hand_index: 0 }, Rank::King);
+        assert!(matches!(
+            player_turn.validate(),
+            Err(GameError::InvalidState(_))
+        ));
+        assert!(player_turn.available_actions().is_empty());
+        assert!(matches!(
+            player_turn.apply(Action::Stand),
+            Err(GameError::InvalidState(_))
+        ));
+
+        let dealer_turn = make_state(GamePhase::DealerTurn, Rank::King);
+        assert!(matches!(
+            dealer_turn.validate(),
+            Err(GameError::InvalidState(_))
+        ));
+
+        // When the dealer does not hold a blackjack, Some(false) remains valid.
+        let valid = make_state(GamePhase::PlayerTurn { hand_index: 0 }, Rank::Nine);
+        assert!(valid.validate().is_ok());
     }
 }
