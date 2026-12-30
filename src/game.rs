@@ -757,6 +757,11 @@ impl GameState {
                             "player hand {index} is doubled and cannot remain active"
                         )));
                     }
+                    if player_hand.is_surrendered() {
+                        return Err(GameError::InvalidState(format!(
+                            "player hand {index} is surrendered and cannot coexist with an active player turn"
+                        )));
+                    }
                 }
                 if !hand.is_active() || hand.is_doubled() {
                     return Err(GameError::InvalidState(format!(
@@ -1876,5 +1881,31 @@ mod tests {
 
         assert_eq!(vs_dealer_bj.outcomes[0].outcome, Outcome::Lose);
         assert_eq!(vs_dealer_bj.outcomes[0].payout, -1.0);
+    }
+
+    #[test]
+    fn test_validate_rejects_surrendered_hand_during_player_turn() {
+        // Surrender is only allowed on the single initial hand and ends the
+        // round immediately. A saved PlayerTurn state with a surrendered
+        // non-active split hand must be rejected instead of settling as a
+        // surrender payout.
+        let mut game = setup_game();
+        let mut first = Hand::from_split(card(Rank::Eight, Suit::Spades));
+        first.add_card(card(Rank::Ten, Suit::Hearts));
+        let mut second = Hand::from_split(card(Rank::Eight, Suit::Clubs));
+        second.add_card(card(Rank::Six, Suit::Diamonds));
+        second.set_surrendered();
+        second.set_standing();
+        game.player_hands = vec![first, second];
+        game.dealer_hand.add_card(card(Rank::Nine, Suit::Clubs));
+        game.dealer_hand.add_card(card(Rank::Seven, Suit::Diamonds));
+        game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+
+        assert!(matches!(game.validate(), Err(GameError::InvalidState(_))));
+        assert!(game.available_actions().is_empty());
+        assert!(matches!(
+            game.apply(Action::Stand),
+            Err(GameError::InvalidState(_))
+        ));
     }
 }
