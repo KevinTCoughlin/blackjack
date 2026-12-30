@@ -746,6 +746,14 @@ impl GameState {
                             .to_string(),
                     ));
                 }
+                if self.insurance_bet
+                    && (!self.config.allow_insurance || self.dealer_upcard().rank != Rank::Ace)
+                {
+                    return Err(GameError::InvalidState(
+                        "insurance bet requires insurance enabled and a dealer Ace upcard"
+                            .to_string(),
+                    ));
+                }
                 for (index, player_hand) in self.player_hands.iter().enumerate() {
                     if player_hand.len() < 2 {
                         return Err(GameError::InvalidState(format!(
@@ -1907,5 +1915,48 @@ mod tests {
             game.apply(Action::Stand),
             Err(GameError::InvalidState(_))
         ));
+    }
+
+    #[test]
+    fn test_validate_rejects_impossible_insurance_bet_during_player_turn() {
+        // An insurance bet can only exist when insurance is enabled and the
+        // dealer's upcard is an Ace. A saved PlayerTurn state violating either
+        // rule must be rejected rather than applying a bogus insurance payout.
+        let make_game = |allow_insurance: bool, upcard: Rank| {
+            let mut game = setup_game();
+            game.config.allow_insurance = allow_insurance;
+            let mut player = Hand::new();
+            player.add_card(card(Rank::Ten, Suit::Spades));
+            player.add_card(card(Rank::Nine, Suit::Hearts));
+            game.player_hands = vec![player];
+            game.dealer_hand.add_card(card(Rank::Seven, Suit::Clubs));
+            game.dealer_hand.add_card(card(upcard, Suit::Diamonds));
+            game.insurance_bet = true;
+            game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+            game
+        };
+
+        for (label, game) in [
+            ("insurance_disabled", make_game(false, Rank::Ace)),
+            ("non_ace_upcard", make_game(true, Rank::Ten)),
+        ] {
+            let mut game = game;
+            assert!(
+                matches!(game.validate(), Err(GameError::InvalidState(_))),
+                "{label}: validate() should reject impossible insurance_bet"
+            );
+            assert!(
+                game.available_actions().is_empty(),
+                "{label}: available_actions() should be empty"
+            );
+            assert!(
+                matches!(game.apply(Action::Stand), Err(GameError::InvalidState(_))),
+                "{label}: apply(Stand) should fail with InvalidState"
+            );
+        }
+
+        // Valid insurance bet (enabled + Ace upcard) remains accepted.
+        let valid = make_game(true, Rank::Ace);
+        assert!(valid.validate().is_ok());
     }
 }
