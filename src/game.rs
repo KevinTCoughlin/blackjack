@@ -638,12 +638,14 @@ impl GameState {
             .dealer_has_blackjack
             .get_or_insert_with(|| self.dealer_hand.is_blackjack());
 
+        let hand_count = self.player_hands.len();
         for (i, hand) in self.player_hands.iter_mut().enumerate() {
             // An initial blackjack can end the round before the player acts.
             if hand.is_active() {
                 hand.set_standing();
             }
 
+            let player_blackjack = hand_count == 1 && hand.is_blackjack();
             let outcome = if hand.is_surrendered() {
                 // A late surrender counts only after the dealer's blackjack check. A
                 // dealer that did not peek finds its blackjack now, and that takes the
@@ -655,11 +657,11 @@ impl GameState {
                 }
             } else if hand.is_bust() {
                 Outcome::Bust
-            } else if hand.is_blackjack() && !dealer_blackjack {
+            } else if player_blackjack && !dealer_blackjack {
                 Outcome::Blackjack
-            } else if dealer_blackjack && !hand.is_blackjack() {
+            } else if dealer_blackjack && !player_blackjack {
                 Outcome::Lose
-            } else if dealer_blackjack && hand.is_blackjack() {
+            } else if dealer_blackjack && player_blackjack {
                 Outcome::Push
             } else if self.config.five_card_charlie && hand.len() >= 5 {
                 // A dealer blackjack, checked above, still beats a charlie.
@@ -1833,5 +1835,46 @@ mod tests {
             game.apply(Action::Split),
             Err(GameError::CannotSplit(_))
         ));
+    }
+
+    #[test]
+    fn test_multi_hand_21_without_split_flag_is_not_blackjack() {
+        // A saved multi-hand game whose two-card 21 hand lacks its split flag
+        // must settle as a regular 21, never as a natural blackjack.
+        let mut vs_seventeen = setup_game();
+        let mut first = Hand::new();
+        first.add_card(card(Rank::Ace, Suit::Spades));
+        first.add_card(card(Rank::King, Suit::Hearts));
+        let mut second = Hand::from_split(card(Rank::Ace, Suit::Clubs));
+        second.add_card(card(Rank::Six, Suit::Diamonds));
+        vs_seventeen.player_hands = vec![first, second];
+        vs_seventeen
+            .dealer_hand
+            .add_card(card(Rank::Ten, Suit::Clubs));
+        vs_seventeen
+            .dealer_hand
+            .add_card(card(Rank::Seven, Suit::Diamonds));
+        vs_seventeen.calculate_outcomes();
+
+        assert_eq!(vs_seventeen.outcomes[0].outcome, Outcome::Win);
+        assert_eq!(vs_seventeen.outcomes[0].payout, 1.0);
+
+        let mut vs_dealer_bj = setup_game();
+        let mut first = Hand::new();
+        first.add_card(card(Rank::Ace, Suit::Spades));
+        first.add_card(card(Rank::King, Suit::Hearts));
+        let mut second = Hand::from_split(card(Rank::Ace, Suit::Clubs));
+        second.add_card(card(Rank::Six, Suit::Diamonds));
+        vs_dealer_bj.player_hands = vec![first, second];
+        vs_dealer_bj
+            .dealer_hand
+            .add_card(card(Rank::Ace, Suit::Diamonds));
+        vs_dealer_bj
+            .dealer_hand
+            .add_card(card(Rank::Queen, Suit::Clubs));
+        vs_dealer_bj.calculate_outcomes();
+
+        assert_eq!(vs_dealer_bj.outcomes[0].outcome, Outcome::Lose);
+        assert_eq!(vs_dealer_bj.outcomes[0].payout, -1.0);
     }
 }
