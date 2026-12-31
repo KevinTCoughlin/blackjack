@@ -736,9 +736,9 @@ impl GameState {
                         "player hand index {hand_index} is out of bounds"
                     )));
                 };
-                if self.dealer_hand.len() < 2 {
+                if self.dealer_hand.len() != 2 {
                     return Err(GameError::InvalidState(
-                        "player turn requires at least two dealer cards".to_string(),
+                        "player turn requires exactly two dealer cards".to_string(),
                     ));
                 }
                 if self.dealer_hand.is_split() {
@@ -2120,6 +2120,30 @@ mod tests {
         let dealer_turn = make_state(GamePhase::DealerTurn);
         assert!(matches!(
             dealer_turn.validate(),
+            Err(GameError::InvalidState(_))
+        ));
+    }
+
+    #[test]
+    fn test_validate_rejects_extra_dealer_cards_during_player_turn() {
+        // The dealer only ever holds two cards during PlayerTurn. A saved state
+        // with three or more dealer cards (e.g., an already-busted dealer hand)
+        // must be rejected instead of allowing player actions and settling
+        // against cards drawn before the dealer's turn.
+        let mut game = setup_game();
+        let mut player = Hand::new();
+        player.add_card(card(Rank::Ten, Suit::Spades));
+        player.add_card(card(Rank::Six, Suit::Hearts));
+        game.player_hands = vec![player];
+        game.dealer_hand.add_card(card(Rank::Ten, Suit::Clubs));
+        game.dealer_hand.add_card(card(Rank::Ten, Suit::Diamonds));
+        game.dealer_hand.add_card(card(Rank::Five, Suit::Hearts));
+        game.phase = GamePhase::PlayerTurn { hand_index: 0 };
+
+        assert!(matches!(game.validate(), Err(GameError::InvalidState(_))));
+        assert!(game.available_actions().is_empty());
+        assert!(matches!(
+            game.apply(Action::Stand),
             Err(GameError::InvalidState(_))
         ));
     }
