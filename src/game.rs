@@ -719,13 +719,14 @@ impl GameState {
                     && !self.player_hands[0].is_doubled()
                     && !self.player_hands[0].is_split()
                     && self.dealer_hand.len() == 2
+                    && !self.dealer_hand.is_split()
                     && self.dealer_upcard().rank == Rank::Ace
                     && self.dealer_has_blackjack.is_none()
                 {
                     Ok(())
                 } else {
                     Err(GameError::InvalidState(
-                        "insurance requires insurance enabled, no existing insurance bet, one unplayed two-card player hand, and an unpeeked dealer Ace upcard".to_string(),
+                        "insurance requires insurance enabled, no existing insurance bet, one unplayed two-card player hand, and an unpeeked non-split dealer Ace upcard".to_string(),
                     ))
                 }
             }
@@ -738,6 +739,11 @@ impl GameState {
                 if self.dealer_hand.len() < 2 {
                     return Err(GameError::InvalidState(
                         "player turn requires at least two dealer cards".to_string(),
+                    ));
+                }
+                if self.dealer_hand.is_split() {
+                    return Err(GameError::InvalidState(
+                        "dealer hand cannot be split".to_string(),
                     ));
                 }
                 if self.dealer_has_blackjack == Some(true) {
@@ -793,6 +799,11 @@ impl GameState {
                 if self.dealer_hand.len() < 2 {
                     return Err(GameError::InvalidState(
                         "dealer turn requires two dealer cards".to_string(),
+                    ));
+                }
+                if self.dealer_hand.is_split() {
+                    return Err(GameError::InvalidState(
+                        "dealer hand cannot be split".to_string(),
                     ));
                 }
                 if self.dealer_has_blackjack == Some(false) && self.dealer_hand.is_blackjack() {
@@ -2062,5 +2073,54 @@ mod tests {
         // When the dealer does not hold a blackjack, Some(false) remains valid.
         let valid = make_state(GamePhase::PlayerTurn { hand_index: 0 }, Rank::Nine);
         assert!(valid.validate().is_ok());
+    }
+
+    #[test]
+    fn test_validate_rejects_split_dealer_hand() {
+        // A dealer hand can never be split. Because Hand::is_blackjack() returns
+        // false when is_split is true, a saved game with dealer_hand.is_split = true
+        // would bypass blackjack detection during Insurance peek, validation, and
+        // outcome settlement.
+        let make_state = |phase: GamePhase| {
+            let mut game = setup_game();
+            game.config.allow_insurance = true;
+            let mut player = Hand::new();
+            player.add_card(card(Rank::Ten, Suit::Spades));
+            player.add_card(card(Rank::Nine, Suit::Hearts));
+            game.player_hands = vec![player];
+            game.dealer_hand = Hand::from_split(card(Rank::King, Suit::Clubs));
+            game.dealer_hand.add_card(card(Rank::Ace, Suit::Diamonds));
+            game.phase = phase;
+            game
+        };
+
+        let mut insurance = make_state(GamePhase::Insurance);
+        assert!(matches!(
+            insurance.validate(),
+            Err(GameError::InvalidState(_))
+        ));
+        assert!(insurance.available_actions().is_empty());
+        assert!(matches!(
+            insurance.apply(Action::Insurance(true)),
+            Err(GameError::InvalidState(_))
+        ));
+
+        let mut player_turn = make_state(GamePhase::PlayerTurn { hand_index: 0 });
+        player_turn.dealer_has_blackjack = Some(false);
+        assert!(matches!(
+            player_turn.validate(),
+            Err(GameError::InvalidState(_))
+        ));
+        assert!(player_turn.available_actions().is_empty());
+        assert!(matches!(
+            player_turn.apply(Action::Stand),
+            Err(GameError::InvalidState(_))
+        ));
+
+        let dealer_turn = make_state(GamePhase::DealerTurn);
+        assert!(matches!(
+            dealer_turn.validate(),
+            Err(GameError::InvalidState(_))
+        ));
     }
 }
